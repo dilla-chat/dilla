@@ -219,7 +219,8 @@ private fun CallDock(dock: DockState, ending: Boolean, micMissing: Boolean, send
 private fun outputOf(output: OutputKind): Pair<String, Int> = when (output) {
     OutputKind.Speaker -> Words.voiceRoomSpeaker() to Icons.speaker
     OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Icons.call
-    OutputKind.Bluetooth, OutputKind.Wired, OutputKind.Other -> Words.voiceRoomHeadset() to Icons.headset
+    OutputKind.Bluetooth, OutputKind.Wired -> Words.voiceRoomHeadset() to Icons.headset
+    OutputKind.Other -> Words.voiceRoomSoundOutput() to Icons.speaker
 }
 
 /** A button of the dock with the largest letters: its sign and its word side by side, in a box of its own. */

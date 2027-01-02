@@ -31,7 +31,14 @@ class FakeVoice : VoiceCalls {
         private set
     /** Runs on the engine's thread once the join's outcome is decided, before it answers (a failed join's call is already over then). */
     @Volatile var beforeJoinAnswers: (() -> Unit)? = null
-    @Volatile private var joining = false
+    /** A join is under way at the engine. */
+    @Volatile var joining = false
+        private set
+    /** Where set, each join waits for a permit of its own. */
+    @Volatile var gate: java.util.concurrent.Semaphore? = null
+    /** How many joins have answered, or are answering. */
+    @Volatile var answers = 0
+        private set
     val leaves get() = asked.count { it == "leave" }
     val joins get() = asked.count { it.startsWith("join") }
     /** Opens once a leave has been asked (with the join still under way, in the leave-beside-a-join case). */
@@ -49,7 +56,7 @@ class FakeVoice : VoiceCalls {
         cancelled = false
         inCall = true
         joining = true
-        try { joinGate.await(10, TimeUnit.SECONDS) } finally { joining = false }
+        try { joinGate.await(10, TimeUnit.SECONDS); gate?.tryAcquire(10, TimeUnit.SECONDS) } finally { joining = false; answers += 1 }
         if (cancelled) throw EngineException("E_CANCELLED")
         // A failed join's call is over in the engine, its hold with it.
         joinFails?.let { inCall = false; engineHeld = false; beforeJoinAnswers?.invoke(); throw EngineException(it) }
@@ -67,7 +74,10 @@ class FakeVoice : VoiceCalls {
         engineHeld = false
         view = null
         left.countDown()
+        afterLeave?.invoke()
     }
+    /** Runs on the engine's thread once a leave is done, before it answers. */
+    @Volatile var afterLeave: (() -> Unit)? = null
 
     override fun voiceMute(on: Boolean) {
         asked += "mute $on"

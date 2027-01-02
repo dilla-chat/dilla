@@ -9,6 +9,10 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performClick
+import chat.dilla.components.CallBarView
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarState
+import chat.dilla.model.CallPlace
 import chat.dilla.model.Mic
 import chat.dilla.model.TrustStop
 import chat.dilla.voice.Door
@@ -68,7 +72,7 @@ class VoiceAccessibilityTest : OnPhone(voice) {
 
     @Test fun muteAndDeafenSayHowThingsAre() = room(roomOfFive) {
         assertEquals("microphone on", named("Mute").state)
-        assertEquals(null, named("Deafen").state)
+        assertEquals("Off", named("Deafen").state)
         change(roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Muted, deafened = true)))
         assertEquals("muted", named("Unmute").state)
         assertEquals("deafened", named("Undeafen").state)
@@ -76,6 +80,41 @@ class VoiceAccessibilityTest : OnPhone(voice) {
 
     @Test fun underAModeratorsDeafenTheHeadsetIsNoButton() = room(roomOfFive.copy(dock = roomOfFive.dock.copy(deafened = true, deafenedByModerator = true))) {
         assertTrue("${speech()}", isOff("Undeafen"))
+    }
+
+    @Test fun whatIsNotThePersonsToSwitchIsOff() {
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Muted, deafened = true, deafenedByModerator = true))) {
+            assertTrue("${speech()}", SemanticsProperties.Disabled in named("Unmute").config)
+        }
+        // Without a microphone the button stays: it says why.
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(mic = Mic.Off))) { assertTrue("${speech()}", SemanticsProperties.Disabled !in named("Mic off").config) }
+        for (locked in listOf(true, false)) show({ CallBarView(CallBar(CallPlace.Room("Lounge", "Midgard Crew"), null, CallBarState.Muted, micLocked = locked), {}) }) {
+            assertEquals("$locked", locked, SemanticsProperties.Disabled in named("Unmute").config)
+        }
+    }
+
+    @Test fun aRouteWithNoNameStillHasAWord() {
+        val other = chat.dilla.model.Output("u", chat.dilla.model.OutputKind.Other, null, inUse = true)
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(output = chat.dilla.model.OutputKind.Other), sheet = chat.dilla.voice.RoomSheet.Outputs(listOf(other)))) {
+            assertTrue("${speech()}", speech().any { it.startsWith("Sound output") && "in use" in it })
+        }
+        room(roomOfFive.copy(dock = roomOfFive.dock.copy(output = chat.dilla.model.OutputKind.Other))) { assertTrue("${speech()}", speech().none { "Headset" in it } && "Sound output" in speech()) }
+    }
+
+    @Test fun aRefusedResumeIsTold() {
+        val held = roomOfFive.copy(banner = RoomBanner.OnHoldForPhoneCall, paused = true)
+        room(held) {
+            fun told() = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite && it.size.height <= it.density }
+                .joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+            assertEquals("", told())
+            change(held.copy(resumeRefused = 1))
+            assertEquals("On hold during your phone call", told())
+        }
+    }
+
+    @Test fun theCountAtTheHeadersEndKeepsOffTheEdge() = room(roomOfFive) {
+        val count = parts().single { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "5 here" } }
+        assertTrue("${count.boundsInRoot}", count.boundsInRoot.right <= (412 - 12) * count.density)
     }
 
     @Test fun theOutputsAreOneGroupOfRadioButtons() {

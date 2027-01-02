@@ -14,11 +14,13 @@ interface CallControls {
     val changes: StateFlow<Long>
     /** Where the sound can go and goes. */
     val routeState: StateFlow<Routes>
-    fun setMuted(on: Boolean)
-    fun setDeafened(on: Boolean)
+    /** [answered]: on the main thread, once the engine has answered, taken or not. */
+    fun setMuted(on: Boolean, answered: () -> Unit)
+    fun setDeafened(on: Boolean, answered: () -> Unit)
     fun leave()
     /** A hold Telecom left after a phone call is lifted where it can be. */
-    fun resume()
+    /** [refused]: on the main thread, where the hold stays (another call has the line). */
+    fun resume(refused: () -> Unit)
     fun pickOutput(outputId: String)
 }
 
@@ -36,8 +38,12 @@ data class Tuned(val volume: Int = 100, val mutedForMe: Boolean = false)
  * leave it, the call that was lost out of sight, the room that was left. Used from the main thread alone.
  */
 class CallDesk {
-    /** The dock as the presses leave it, until the room shows the same: a second press before then turns the first around. */
+    /**
+     * The dock as the presses leave it, until a room would answer both buttons the same or one read after the engine answered them comes
+     * (voice.json, press): a second press before then turns the first around.
+     */
     private var pressed: DockState? = null
+    private var presses = 0
     /** The room the person left or closed: what the engine still says of it does not open it again. */
     private var left: String? = null
     /** A join was asked for and the engine has not taken it yet: the end it still says is the call before's. */
@@ -48,10 +54,13 @@ class CallDesk {
     /** The room as it was read last, for the pages to begin with. */
     var last: RoomView? = null
         private set
+    /** The presses the engine has answered, by number: a room read now was read after them. Read on any thread. */
+    @Volatile var answered = 0
+        private set
     private val tuned = mutableMapOf<String, Tuned>()
 
     /** Takes in what `voiceRoom()` answered, and answers what the pages show of it. */
-    fun seen(view: RoomView?, dock: (DockView) -> DockState): RoomView? {
+    fun seen(view: RoomView?, dock: (DockView) -> DockState, asOf: Int = 0): RoomView? {
         if (view == null) {
             pressed = null
             last = null
@@ -65,7 +74,9 @@ class CallDesk {
         }
         pressed?.let { press ->
             val shown = dock(view.dock)
-            if (press.mic == shown.mic && press.deafened == shown.deafened || shown.micPress == null && shown.headsetPress == null) pressed = null
+            // The buttons' asks, not the fields: a deafened person's microphone reads Muted in the room, whatever the press left it at.
+            val same = press.micPress == shown.micPress && press.headsetPress == shown.headsetPress
+            if (asOf >= presses || same || shown.micPress == null && shown.headsetPress == null) pressed = null
         }
         lost = view.takeIf { it.end == VoiceEnd.Lost }
         last = view
@@ -88,7 +99,7 @@ class CallDesk {
         val dock = pressed ?: shown
         val mute = dock.micPress ?: return
         pressed = dock.copy(mic = if (mute) Mic.Muted else Mic.On, deafened = mute && dock.deafened)
-        call.setMuted(mute)
+        call.setMuted(mute, answers())
     }
 
     /** The headset's button. */
@@ -97,7 +108,12 @@ class CallDesk {
         val dock = pressed ?: shown
         val deafen = dock.headsetPress ?: return
         pressed = dock.copy(deafened = deafen)
-        call.setDeafened(deafen)
+        call.setDeafened(deafen, answers())
+    }
+
+    private fun answers(): () -> Unit {
+        val press = ++presses
+        return { answered = maxOf(answered, press) }
     }
 
     /** Leave: the room goes at once, and the call with it. */

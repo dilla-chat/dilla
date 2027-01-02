@@ -104,7 +104,7 @@ class RoomModel(
             if (now.value.end == null && (view != null || !calling.call.isLive)) leavePage()
             return
         }
-        now.value = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet)
+        now.value = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet).copy(resumeRefused = now.value.resumeRefused)
     }
 
     private fun leavePage() { if (nav.top == page) nav.back() }
@@ -122,7 +122,7 @@ class RoomModel(
             is RoomAction.Volume -> tune(action.id, calling.desk.tuned(action.id.id).copy(volume = action.percent.coerceIn(0, MOST_VOLUME))) { voicePersonVolume(action.id.id, it.volume) }
             is RoomAction.MuteForMe -> tune(action.id, calling.desk.tuned(action.id.id).copy(mutedForMe = action.on)) { voiceMuteForMe(action.id.id, it.mutedForMe) }
             RoomAction.CloseSheet -> now.update { it.copy(sheet = null) }
-            RoomAction.Resume -> calling.call.resume()
+            RoomAction.Resume -> calling.call.resume { now.update { it.copy(resumeRefused = it.resumeRefused + 1) } }
             RoomAction.OpenSettings -> openSettings()
             RoomAction.Rejoin, RoomAction.MoveBack -> if (room.end != null) calling.desk.join(calling.call, page.channelId) { read() }
             RoomAction.Close -> { calling.desk.close(page.channelId); leavePage() }

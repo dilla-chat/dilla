@@ -38,10 +38,11 @@ private class FakeCall : PhoneCall {
     override val routeState: StateFlow<Routes> = routes
     var answer: ((String?) -> Unit)? = null
     override fun join(channelId: String, answer: (String?) -> Unit) { asked += "join $channelId"; isLive = true; this.answer = answer }
-    override fun setMuted(on: Boolean) { asked += "mute $on" }
-    override fun setDeafened(on: Boolean) { asked += "deafen $on" }
+    override fun setMuted(on: Boolean, answered: () -> Unit) { asked += "mute $on" }
+    override fun setDeafened(on: Boolean, answered: () -> Unit) { asked += "deafen $on" }
     override fun leave() { asked += "leave"; isLive = false }
-    override fun resume() { asked += "resume" }
+    var holdStays = false
+    override fun resume(refused: () -> Unit) { asked += "resume"; if (holdStays) refused() }
     override fun pickOutput(outputId: String) { asked += "pick $outputId" }
 }
 
@@ -181,6 +182,22 @@ class VoiceModelsTest {
         changed()
         model.send(RoomAction.Dock(DockAction.Mute))
         assertEquals("mute true", call.asked.last())
+    }
+
+    @Test fun aRefusedResumeIsCountedAndStaysCounted() = runTest {
+        live(room().copy(banner = VoiceBanner.OnHoldForPhoneCall, paused = true))
+        call.holdStays = true
+        val model = roomPage()
+        model.send(RoomAction.Resume)
+        assertEquals(1, model.state.value.resumeRefused)
+        changed()
+        model.send(RoomAction.Resume)
+        assertEquals(2, model.state.value.resumeRefused)
+    }
+
+    @Test fun aMicrophoneThatIsNotThePersonsIsLockedOnTheBarToo() = runTest {
+        live(room(mic = MicView.MutedByModerator))
+        assertTrue(home().state.value.callBar!!.micLocked)
     }
 
     @Test fun aModeratorsMuteAsksNothing() = runTest {

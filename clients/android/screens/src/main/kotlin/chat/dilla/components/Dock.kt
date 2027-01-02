@@ -44,6 +44,7 @@ import chat.dilla.home.VoicePerson
 import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
 import chat.dilla.model.Mic
+import chat.dilla.model.micPress
 import chat.dilla.model.Output
 import chat.dilla.model.OutputKind
 import kotlin.math.min
@@ -78,10 +79,10 @@ fun DockButton(icon: Int, word: String, onClick: () -> Unit, modifier: Modifier 
 
 /** The microphone: its word is what a tap does, but where a tap does nothing about it, it says how things are. */
 @Composable
-fun MicButton(mic: Mic, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier) = when (mic) {
+fun MicButton(mic: Mic, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier, locked: Boolean = false) = when (mic) {
     // The word is what a tap does; the state says how things are.
-    Mic.On -> DockButton(Icons.microphone, Words.androidMute(), { onAction(DockAction.Mute) }, modifier, state = Words.s48CallMicrophoneOn())
-    Mic.Muted -> DockButton(Icons.microphoneOff, Words.voiceRoomUnmute(), { onAction(DockAction.Unmute) }, modifier, DiscLook.Off, state = Words.voiceRoomMuted())
+    Mic.On -> DockButton(Icons.microphone, Words.androidMute(), { onAction(DockAction.Mute) }, modifier, enabled = !locked, state = Words.s48CallMicrophoneOn())
+    Mic.Muted -> DockButton(Icons.microphoneOff, Words.voiceRoomUnmute(), { onAction(DockAction.Unmute) }, modifier, DiscLook.Off, enabled = !locked, state = Words.voiceRoomMuted())
     Mic.Off -> DockButton(Icons.microphoneOff, Words.voiceRoomMicOff(), { onAction(DockAction.WhyMicOff) }, modifier, DiscLook.Off)
     Mic.MutedByModerator -> DockButton(Icons.microphoneOff, Words.voiceStateMuted(), {}, modifier, DiscLook.Off, name = Words.voiceModMutedMarker(), enabled = false)
 }
@@ -89,7 +90,7 @@ fun MicButton(mic: Mic, onAction: (DockAction) -> Unit, modifier: Modifier = Mod
 @Composable
 fun DeafenButton(deafened: Boolean, onAction: (DockAction) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) =
     if (deafened) DockButton(Icons.headsetOff, Words.voiceRoomUndeafen(), { onAction(DockAction.Undeafen) }, modifier, DiscLook.Off, enabled = enabled, state = Words.voiceRoomDeafened())
-    else DockButton(Icons.headset, Words.callStageBarDeafen(), { onAction(DockAction.Deafen) }, modifier, enabled = enabled)
+    else DockButton(Icons.headset, Words.callStageBarDeafen(), { onAction(DockAction.Deafen) }, modifier, enabled = enabled, state = Words.voiceRoomOff())
 
 /** It names where the sound goes, and opens the other places. */
 @Composable
@@ -97,9 +98,12 @@ fun OutputButton(output: OutputKind, onAction: (DockAction) -> Unit, modifier: M
     val (word, icon) = when (output) {
         OutputKind.Speaker -> Words.voiceRoomSpeaker() to Icons.speaker
         OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Icons.call
-        OutputKind.Bluetooth, OutputKind.Wired, OutputKind.Other -> Words.voiceRoomHeadset() to Icons.headset
+        OutputKind.Bluetooth, OutputKind.Wired -> Words.voiceRoomHeadset() to Icons.headset
+        // A car, a cast, a USB box: no headset, and no word of ours for it.
+        OutputKind.Other -> Words.voiceRoomSoundOutput() to Icons.speaker
     }
-    DockButton(icon, word, { onAction(DockAction.ChooseOutput) }, modifier, name = Words.voiceRoomSoundOutputRouteChange(word))
+    val name = if (output == OutputKind.Other) word else Words.voiceRoomSoundOutputRouteChange(word)
+    DockButton(icon, word, { onAction(DockAction.ChooseOutput) }, modifier, name = name)
 }
 
 @Composable
@@ -114,7 +118,7 @@ fun Dock(state: DockState, onAction: (DockAction) -> Unit, modifier: Modifier = 
             .padding(horizontal = Sizes.headerPadding, vertical = Sizes.marginBanner).semantics { isTraversalGroup = true },
     ) {
         val each = Modifier.weight(1f)
-        MicButton(state.mic, onAction, each)
+        MicButton(state.mic, onAction, each, locked = state.mic != Mic.Off && state.micPress == null)
         DeafenButton(state.deafened, onAction, each, enabled = !state.deafenedByModerator)
         OutputButton(state.output, onAction, each)
         LeaveButton(onAction, each)
@@ -131,7 +135,7 @@ fun OutputSheet(outputs: List<Output>, onPick: (String) -> Unit, onClose: () -> 
                 OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Words.voiceRoomHeldToTheEar()
                 OutputKind.Bluetooth -> (output.name ?: Words.voiceRoomEarbuds()) to Words.voiceRoomBluetooth()
                 OutputKind.Wired -> Words.voiceRoomWiredHeadset() to Words.voiceRoomPluggedIn()
-                OutputKind.Other -> output.name.orEmpty() to null
+                OutputKind.Other -> (output.name ?: Words.voiceRoomSoundOutput()) to null
             }
             val large = Dilla.look.stacks
             val inUse: @Composable () -> Unit = {

@@ -149,7 +149,7 @@ class VoiceCasesTest {
 }
 
 /** The JSON of the shared tables, as far as they use it: no library of JSON is in the JVM's tests of an Android module. */
-private class Json(private val text: String) {
+internal class Json(private val text: String) {
     private var at = 0
     fun value(): Any? {
         skip()

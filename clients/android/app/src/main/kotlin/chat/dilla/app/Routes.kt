@@ -27,7 +27,8 @@ data class Routes(val outputs: List<Output> = emptyList(), val inUse: OutputKind
  * The routes the person may pick (the shared `outputs` cases of clients/phone-core/cases/voice.json): the speaker, the earpiece, then each other
  * route Telecom offers in its order. The earpiece is hidden while a wired headset is there (the phone sends the earpiece's sound to the cable).
  * Bluetooth is hidden once its permission was refused. A Bluetooth device and a route of a kind the app has no word for (a cast, say) are named as
- * the system names them; such a route without a name is not offered, and a Bluetooth device without one is worded by the app ([Output.name] null).
+ * the system names them; one of either without a name is worded by the app
+ * ([Output.name] null).
  *
  * The cases name the iPhone's ports. Telecom's endpoint types stand for them: TYPE_EARPIECE is "receiver", TYPE_SPEAKER "speaker",
  * TYPE_WIRED_HEADSET "headphones"/"headsetMic", TYPE_BLUETOOTH "bluetooth"/"a2dp", and every other type ("usb", "carPlay", "airPlay": streaming
@@ -40,7 +41,7 @@ fun routesOf(available: List<Endpoint>, current: Endpoint?, bluetooth: Bluetooth
             EndpointKind.Earpiece -> !wired
             EndpointKind.Bluetooth -> bluetooth != BluetoothPermission.Refused
             EndpointKind.Speaker, EndpointKind.Wired -> true
-            EndpointKind.Other -> route.name.isNotBlank()
+            EndpointKind.Other -> true
         }
     }.sortedBy { if (it.kind == EndpointKind.Speaker) 0 else if (it.kind == EndpointKind.Earpiece) 1 else 2 }
     val outputs = shown.map { route ->

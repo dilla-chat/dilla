@@ -178,7 +178,7 @@ class VoiceCallOnThePhone {
         // Once the carrier call is over, the room's Resume makes ours active.
         waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
         // Pressed again until it takes, as a person would: the phone's audio mode settles a moment after the phone call ends.
-        waitUntil("given back by Resume") { onMain { app.voice.resume() }; SystemClock.sleep(900); !voice.held }
+        waitUntil("given back by Resume") { onMain { app.voice.resume {} }; SystemClock.sleep(900); !voice.held }
         waitUntil("Telecom's call active") { telecomHasACall() }
     }
 
@@ -288,7 +288,7 @@ class VoiceCallOnThePhone {
         assertTrue("the phone call keeps the line", phoneCallActive())
         assertTrue("the voice call stays held", voice.held && telecomHasACall(state = "ON_HOLD"))
         // A Resume tap while the phone call is up changes nothing.
-        onMain { app.voice.resume() }
+        onMain { app.voice.resume {} }
         SystemClock.sleep(2_000)
         assertTrue("the phone call keeps the line", phoneCallActive())
         assertTrue(voice.held)
@@ -296,7 +296,7 @@ class VoiceCallOnThePhone {
         waitUntil("the phone call over", within = 120_000) { shell("dumpsys telecom").lineSequence().none { it.trimStart().startsWith("[Call id=") && "self_mng" !in it } }
         assertTrue("still held until Resume", voice.held)
         // Pressed again until it takes, as a person would: the phone's audio mode settles a moment after the phone call ends.
-        waitUntil("given back by Resume") { onMain { app.voice.resume() }; SystemClock.sleep(900); !voice.held }
+        waitUntil("given back by Resume") { onMain { app.voice.resume {} }; SystemClock.sleep(900); !voice.held }
         waitUntil("Telecom's call active again") { telecomHasACall() }
         assertTrue(voice.microphoneOpen)
         assertEquals(0, voice.leaves.get())

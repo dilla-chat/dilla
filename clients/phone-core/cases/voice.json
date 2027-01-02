@@ -89,5 +89,48 @@
     { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Off" }, "told": [] },
     { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Muted", "banner": "MicrophoneBlocked" }, "told": [] },
     { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "MutedByModerator" }, "told": [] }
-  ]
+  ],
+  "press": {
+    "note": [
+      "press: what the dock's buttons send when presses, rooms and answers interleave. The dock starts with no room; steps in order.",
+      "room: the engine's room as a page reads it now (also how a change made outside the dock, by the system's call or its notification, arrives). A field not named: mic On, false.",
+      "press: the microphone or headset button, and the one engine call it sends: {mute: on} is voiceMute, {deafen: on} is voiceDeafen, null is nothing. The page draws the last room.",
+      "answered: every call sent so far has returned; a room read after that shows what the engine took.",
+      "The rule: what the presses leave is kept until a room would answer both buttons the same, or a room read after the presses were answered comes; a press is read from it while it is kept, else from the last room."
+    ],
+    "cases": [
+      { "name": "a second press before the room shows the first turns it around", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "press": "microphone", "sends": { "mute": false } }, { "press": "headset", "sends": { "deafen": true } }, { "press": "headset", "sends": { "deafen": false } }] },
+      { "name": "once the room shows a press, the next is read off the room", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "room": { "mic": "Muted" } }, { "press": "microphone", "sends": { "mute": false } }] },
+      { "name": "a room read before the press was answered does not undo it", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": false } }] },
+      { "name": "an answered press the engine did not take is forgotten with the next room", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "answered": true }, { "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }] },
+      { "name": "deafened from an open microphone, then unmuted outside the dock: the next press mutes", "steps": [{ "room": { "mic": "On" } }, { "press": "headset", "sends": { "deafen": true } }, { "room": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }] },
+      { "name": "the same, with the press answered first", "steps": [{ "room": { "mic": "On" } }, { "press": "headset", "sends": { "deafen": true } }, { "answered": true }, { "room": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }] },
+      { "name": "muted, then unmuted outside the dock: the next press mutes", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "room": { "mic": "Muted" } }, { "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }] },
+      { "name": "deafened and then the microphone, before the room shows either: it asks to unmute", "steps": [{ "room": { "mic": "On" } }, { "press": "headset", "sends": { "deafen": true } }, { "press": "microphone", "sends": { "mute": false } }] },
+      { "name": "a deafen from a muted microphone, then back", "steps": [{ "room": { "mic": "Muted" } }, { "press": "headset", "sends": { "deafen": true } }, { "room": { "mic": "Muted", "deafened": true } }, { "press": "headset", "sends": { "deafen": false } }] },
+      { "name": "a moderator's mute asks nothing, and once lifted the dock is read anew", "steps": [{ "room": { "mic": "On" } }, { "press": "microphone", "sends": { "mute": true } }, { "room": { "mic": "MutedByModerator" } }, { "press": "microphone", "sends": null }, { "answered": true }, { "room": { "mic": "Muted" } }, { "press": "microphone", "sends": { "mute": false } }] },
+      { "name": "a moderator's deafen asks nothing of either button", "steps": [{ "room": { "mic": "Muted", "deafened": true, "deafenedByModerator": true } }, { "press": "microphone", "sends": null }, { "press": "headset", "sends": null }] },
+      { "name": "no microphone: only the headset is the person's", "steps": [{ "room": { "mic": "Off" } }, { "press": "microphone", "sends": null }, { "press": "headset", "sends": { "deafen": true } }] }
+    ]
+  },
+  "sequence": {
+    "note": [
+      "sequence: switching rooms while the engine is slow. A join under way stays under way until 'answers' (ok, or fails: the engine refuses it, and may leave an earlier room's call running). A join asked after a leave of it answers as a cancelled one.",
+      "join: the person presses Join on that room. leave: Leave. hold: the system holds (true) or releases (false) the call, as for a carrier call.",
+      "told: by now the engine has been told (hold: voiceInterrupted(true); release: voiceInterrupted(false)), while whatever is under way still is.",
+      "at the end. joins: the rooms the engine was asked to join, in order, and no others. left: the last thing asked of the call is a leave. live: the system's call goes on. held and micOpen: the engine's hold and its microphone."
+    ],
+    "cases": [
+      { "name": "a room pressed during a join, then leave: it is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a room pressed during a join that fails is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "answers": "fails" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "two rooms pressed, then leave: neither is joined", "events": [{ "join": "a" }, { "join": "b" }, { "join": "c" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "of two rooms pressed during a join only the last is joined", "events": [{ "join": "a" }, { "join": "b" }, { "join": "c" }, { "answers": "ok" }, { "answers": "ok" }], "end": { "joins": ["a", "c"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "a first join that fails leaves", "events": [{ "join": "a" }, { "answers": "fails" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a move that fails leaves: the room before is not left running", "events": [{ "join": "a" }, { "answers": "ok" }, { "join": "b" }, { "answers": "fails" }], "end": { "joins": ["a", "b"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a move while held stays held", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "told": "hold" }, { "join": "b" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a hold during the first join is told at once", "events": [{ "join": "a" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a hold during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "join": "b" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a release during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "join": "b" }, { "hold": false }, { "told": "release" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": false, "micOpen": true } }
+    ]
+  }
 }

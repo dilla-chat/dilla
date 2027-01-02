@@ -79,7 +79,7 @@ class DillaApp : Application() {
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
     /** A voice call, as long as the process: it holds its client while the call lives (VoiceHolder). */
-    val voice: VoiceHolder by lazy { VoiceHolder(this, session).also { holder -> holder.ended = { desk.seen(it) { dock -> dockOf(dock, OutputKind.Speaker) } } } }
+    val voice: VoiceHolder by lazy { VoiceHolder(this, session).also { holder -> holder.ended = { desk.seen(it, { dock -> dockOf(dock, OutputKind.Speaker) }) } } }
     /** What the voice pages share. */
     val desk = CallDesk()
     val texts: Texts by lazy { PhoneTexts(this) }
