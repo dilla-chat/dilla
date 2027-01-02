@@ -27,17 +27,20 @@ public struct DockPresses: Sendable {
 
   private var unanswered: DockState? { lastAnswered ? nil : kept }
 
-  /// What the dock draws: the room's, with the switches the presses leave while the last is unanswered.
+  /// What the dock draws: the room's, with the switches the presses leave while the last is unanswered, as the room will show
+  /// them (deafened is muted, as the engine says it). A switch that is not the person's (a moderator's, no microphone) is the room's.
   public var drawn: DockState {
     guard let pressed = unanswered else { return room }
     var dock = room
-    (dock.mic, dock.deafened) = (pressed.mic, pressed.deafened)
+    if room.micPress != nil { dock.mic = pressed.deafened && pressed.mic == .on ? .muted : pressed.mic }
+    if room.headsetPress != nil { dock.deafened = pressed.deafened }
     return dock
   }
 
   /// A press: the engine call it sends and its number, or nil where the button is not the person's (no microphone, a moderator's
   /// mute or deafen).
   public mutating func press(_ button: Button) -> (send: Send, press: Int)? {
+    // The kept press holds the person's own microphone under a deafen, so an undeafen goes back to it.
     var dock = unanswered ?? room
     let send: Send
     switch button {

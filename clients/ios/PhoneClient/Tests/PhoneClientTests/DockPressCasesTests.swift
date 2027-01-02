@@ -39,13 +39,11 @@ enum SharedCases {
       if let button = step["press"] as? String {
         let sent = presses.press(button == "microphone" ? .microphone : .headset)?.send
         #expect(sent == (try send(step["sends"])), "\(at): sends")
-        // The table's `shows` is still the last room's; iOS draws the press while it is unanswered (the coordinator's ruling, the
-        // table to follow, and `drawn` here with it). Until then `shows` is checked against the last room.
-        if let shows = step["shows"] as? CaseRow {
-          let drawn = presses.room
-          let want = try dock(shows)
-          #expect(drawn.mic == want.mic && drawn.deafened == want.deafened, "\(at): shows")
-        }
+      }
+      // What the dock draws after the step: the press while it is unanswered, the room's once every press is answered.
+      if let shows = step["shows"] as? CaseRow {
+        let (drawn, want) = (presses.drawn, try dock(shows))
+        #expect(drawn.mic == want.mic && drawn.deafened == want.deafened, "\(at): shows \(drawn.mic) \(drawn.deafened), not \(want.mic) \(want.deafened)")
       }
     }
   }

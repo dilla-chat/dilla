@@ -289,7 +289,10 @@ extension SessionTests {
     let v = try await inLounge()
     let session = v.session
     session.room?.send(.deafen)
-    try await until("deafened, the microphone shown muted") { session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .muted }
+    try await until("deafened, the microphone shown muted") {
+      session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .muted && v.engine.dock?.deafened == true
+        && v.system.requests.contains { if case .mute(_, true) = $0 { true } else { false } }
+    }
     session.room?.send(.mic)
     try await until("heard again") {
       session.room?.state.dock.deafened == false && session.room?.state.dock.mic == .on && v.engine.dock?.deafened == false && v.engine.dock?.mic == .on
