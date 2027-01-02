@@ -1777,8 +1777,22 @@ async fn a_remove_commit_that_lost_its_epoch_is_made_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_remove_commit_that_landed_and_is_answered_409_is_kept() {
+    landed_commit_answered_409(false, "voice-commit-landed").await;
+}
+
+/// The same, and the read the 409 asks for fails partway: it proves nothing either, so the commit stays staged and the
+/// next read finds it. Bob stays in the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_landed_commit_answered_409_survives_a_failed_read() {
+    landed_commit_answered_409(true, "voice-commit-landed-read").await;
+}
+
+/// Alice leaves; bob's commit of her Remove lands and is answered 409 on its re-send (and then, with `read_fails`, his
+/// next read of the group fails). Bob ends alone in the call one epoch on.
+async fn landed_commit_answered_409(read_fails: bool, tag: &'static str) {
     use dilla_client::sync::faults::{Lost, commit_lost, lose_commit};
-    let w = world("voice-commit-landed").await;
+    let w = world(tag).await;
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     enter(&a, w.voice).await;
     enter(&b, w.voice).await;
@@ -1791,7 +1805,14 @@ async fn a_remove_commit_that_landed_and_is_answered_409_is_kept() {
         .call
         .group_id
         .expect("bob's call group");
-    lose_commit(group, Lost::LandedThenResent);
+    lose_commit(
+        group,
+        if read_fails {
+            Lost::LandedThenResentReadFails(w.bob.device_id)
+        } else {
+            Lost::LandedThenResent
+        },
+    );
     a.voice().leave().await.unwrap().expect("alice leaves");
     assert!(
         commit_lost(group, WAIT).await,

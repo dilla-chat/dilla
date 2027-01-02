@@ -2630,6 +2630,8 @@ impl Engine {
                     // commit still staged after it lost to another one. A call's group, whose log end settles no staged
                     // commit, would otherwise keep it and refuse the rebuild (`E_CORE_STATE`); and an own commit that
                     // landed and was dropped cannot be read any more, which ends the call as removed.
+                    // Whether the group was read to its end after the refusal (true when nothing was built to read for).
+                    let mut read = true;
                     if built {
                         if e.api().is_some_and(|a| a.is(403, "E_LEAF_NOT_CURRENT"))
                             || self.membership_lost(g, &e).await
@@ -2640,8 +2642,12 @@ impl Engine {
                             if refused {
                                 let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                             }
-                            self.clone().catch_up_now(g, Source::Commit).await;
-                            if rebuild.is_some()
+                            read = self.clone().catch_up_now(g, Source::Commit).await;
+                            // Only a read to the end tells: one that failed partway may not have reached an own commit
+                            // that landed. The commit stays staged, and the next read (the failed one is owed again)
+                            // settles it either way.
+                            if read
+                                && rebuild.is_some()
                                 && !refused
                                 && self.row(g).await.is_some_and(|r| r.pending_commit)
                             {
@@ -2650,7 +2656,10 @@ impl Engine {
                         }
                     }
                     if let Some(rebuild) = rebuild {
-                        self.commit_again(g, attempt, rebuild).await;
+                        // After a failed read nothing is built again: the read is owed, and what it finds decides.
+                        if read {
+                            self.commit_again(g, attempt, rebuild).await;
+                        }
                     } else if let Some(a) = e.api() {
                         // Any other 422 judges the commit itself, and would only be refused again.
                         if a.status == 422 {
@@ -5444,6 +5453,8 @@ pub mod faults {
         /// and the same commit sent again is answered by the instance itself: `409 E_COMMIT_CONFLICT`, the winner
         /// being this very commit.
         LandedThenResent,
+        /// [`Lost::LandedThenResent`], and the named device's next read of the group fails: the read the 409 asks for.
+        LandedThenResentReadFails([u8; 16]),
     }
 
     static LOST: Mutex<Option<HashMap<[u8; 16], Lost>>> = Mutex::new(None);
@@ -5505,6 +5516,11 @@ pub mod faults {
             }),
             Lost::RefusedAsConflict => Err(super::ApiError::local(409, "E_COMMIT_CONFLICT", "")),
             Lost::LandedThenResent => resend().await,
+            Lost::LandedThenResentReadFails(device) => {
+                let answer = resend().await;
+                crate::client::read_faults::fail_next_catch_up(device, *group, 1);
+                answer
+            }
             Lost::Unsent | Lost::Closed => std::future::pending().await,
         }
     }
