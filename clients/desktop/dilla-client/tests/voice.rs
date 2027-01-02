@@ -1745,6 +1745,34 @@ async fn a_waiting_line_reaches_no_later_call() {
     }
 }
 
+/// The commit of a leaver's Remove that the instance refuses for its epoch (422, rule `"epoch"`: another commit took the
+/// epoch first) is built again once the group is read, not left to the instance's next election: that comes only after
+/// its watchdog's interval, which the test host's clock never reaches, and until then the call shows the leaver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_remove_commit_refused_for_its_epoch_is_made_again() {
+    use dilla_client::sync::faults::{Lost, commit_lost, lose_commit};
+    let w = world("voice-commit-epoch").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    enter(&a, w.voice).await;
+    enter(&b, w.voice).await;
+    together(&[&a, &b], 2).await;
+    let group = b
+        .state()
+        .borrow()
+        .voice
+        .call
+        .group_id
+        .expect("bob's call group");
+    lose_commit(group, Lost::RefusedForEpoch);
+    a.voice().leave().await.unwrap().expect("alice leaves");
+    assert!(
+        commit_lost(group, WAIT).await,
+        "bob's commit of her Remove is refused"
+    );
+    until(&b, "bob is alone", |s| s.voice.call.roster.len() == 1).await;
+}
+
 /// A line written the moment somebody joined is delivered, to the joiner too: the writer's call gate may still hold the
 /// joiner's leaf pending (`E_DEVICE_LIST_STALE`, their device list not read yet), or the line be sealed for the epoch
 /// before the join (422, rule `"epoch"`), and the send is built again once per cause rather than failed for good. Three

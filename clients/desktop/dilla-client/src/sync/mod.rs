@@ -2603,16 +2603,31 @@ impl Engine {
                     true
                 }
                 Err(e) => {
+                    // Codes only: the instance's from a fixed list, with a refusal's rule (no group, device or user).
+                    log::debug!(
+                        "sync: a commit was not taken: status {} code {}{}",
+                        e.api().map_or(0, |a| a.status),
+                        commit_refusal_code(&e),
+                        e.api()
+                            .and_then(commit_timing_rule)
+                            .map_or(String::new(), |r| format!(" rule {r}"))
+                    );
                     // Only a commit this attempt built (a pending call-rotation commit is left alone). It may have landed,
                     // and one with a path can be read by this device only while it is staged: so the log is read first,
                     // and its end drops the commit ([`Self::settle_commit`]), now or, if it cannot be read now, later.
                     // Only a device that is out reads no log; its commit was refused.
+                    // A commit refused for its timing did not land either (the instance refuses it before it stores
+                    // anything): it is dropped before the log is read, or a call's group, whose commits the log's end
+                    // does not settle, would keep it staged and refuse the next build (`E_CORE_STATE`).
                     if built {
                         if e.api().is_some_and(|a| a.is(403, "E_LEAF_NOT_CURRENT"))
                             || self.membership_lost(g, &e).await
                         {
                             let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                         } else {
+                            if e.api().and_then(commit_timing_rule).is_some() {
+                                let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
+                            }
                             self.clone().catch_up_now(g, Source::Commit).await;
                         }
                     }
@@ -2630,7 +2645,17 @@ impl Engine {
                                 }
                             }
                         } else if a.status == 422 {
-                            self.st().quiet.insert(g);
+                            // A refusal for its timing (the epoch moved, or a proposal came after it was built) is
+                            // built once more on the group just read, by this device the instance asked: the next
+                            // election waits for the watchdog's interval, and a call shows a leaver until then. Any
+                            // other clause judges the commit itself, and would only be refused again.
+                            let pending =
+                                self.row(g).await.is_some_and(|r| r.proposals_pending > 0);
+                            if attempt == 0 && commit_timing_rule(a).is_some() && pending {
+                                self.request_commit(g, attempt + 1);
+                            } else {
+                                self.st().quiet.insert(g);
+                            }
                         } else if (a.is(403, "E_LEAF_NOT_CURRENT")
                             || self.membership_lost(g, &e).await)
                             && !self.st().resync_spent(&g)
@@ -5016,6 +5041,48 @@ enum JoinRetry {
     IfMoved,
 }
 
+/// The instance's refusals of a commit that [`commit_refusal_code`] names; any other is `E_OTHER`.
+const COMMIT_REFUSALS: &[&str] = &[
+    "E_COMMIT_CONFLICT",
+    "E_COMMIT_INVALID",
+    "E_COMMIT_REQUIRED",
+    "E_LEAF_NOT_CURRENT",
+    "E_REMOVE_PENDING",
+    "E_NOT_FOUND",
+    "E_FORBIDDEN",
+    "E_GROUP_CLOSED",
+    "E_RATE_LIMITED",
+    "E_NETWORK",
+    "E_DEVICE_LIST_STALE",
+];
+
+/// A failed commit's code for the log: the instance's from [`COMMIT_REFUSALS`], the engine's or the core's own (fixed).
+fn commit_refusal_code(e: &SyncError) -> String {
+    match e {
+        SyncError::Api(a) => COMMIT_REFUSALS
+            .iter()
+            .find(|c| **c == a.code)
+            .map_or("E_OTHER", |c| c)
+            .to_owned(),
+        other => other.code(),
+    }
+}
+
+/// The rule of a `422 E_COMMIT_INVALID` that refused a commit for its timing alone, as internal/ds documents them
+/// (errors.go `errCommitInvalid`): `epoch` (another commit took the epoch while this one was prepared) or
+/// `outstanding_proposals` (a proposal came after it was built). Built again on the group as it is now, it may be
+/// taken; every other rule judges the commit itself.
+fn commit_timing_rule(a: &ApiError) -> Option<&'static str> {
+    if !a.is(422, "E_COMMIT_INVALID") {
+        return None;
+    }
+    match a.extra.first().and_then(Value::as_text) {
+        Some("epoch") => Some("epoch"),
+        Some("outstanding_proposals") => Some("outstanding_proposals"),
+        _ => None,
+    }
+}
+
 /// What stands only in a kept list is refused as if the instance could not be reached.
 fn lists_not_read() -> ApiError {
     ApiError::local(0, "E_NETWORK", "the lists were not read since the start")
@@ -5325,6 +5392,9 @@ pub mod faults {
         Unsent,
         /// It lands, and the app is closed before the answer.
         Closed,
+        /// It does not leave the device, and the instance's answer is a refusal for its epoch (`422 E_COMMIT_INVALID`,
+        /// rule `"epoch"`), as when another commit took the epoch first.
+        RefusedForEpoch,
     }
 
     static LOST: Mutex<Option<HashMap<[u8; 16], Lost>>> = Mutex::new(None);
@@ -5360,7 +5430,7 @@ pub mod faults {
         let Some(how) = lost(group) else {
             return sent.await;
         };
-        if how != Lost::Unsent {
+        if !matches!(how, Lost::Unsent | Lost::RefusedForEpoch) {
             sent.await?;
         }
         if let Some(m) = LOST
@@ -5371,10 +5441,14 @@ pub mod faults {
             m.remove(group);
         }
         changed();
-        if how == Lost::Answer {
-            return Err(super::ApiError::local(0, "E_NETWORK", ""));
+        match how {
+            Lost::Answer => Err(super::ApiError::local(0, "E_NETWORK", "")),
+            Lost::RefusedForEpoch => Err(super::ApiError {
+                extra: vec![super::Value::Text("epoch".into())],
+                ..super::ApiError::local(422, "E_COMMIT_INVALID", "")
+            }),
+            Lost::Unsent | Lost::Closed => std::future::pending().await,
         }
-        std::future::pending().await
     }
 
     /// A commit of `group` about to read its pending proposals waits here while the group is held.
