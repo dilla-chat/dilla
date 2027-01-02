@@ -96,7 +96,7 @@ export const PATH_RULES = [
   // same-tree check, the nightly issue and the release gates, which decide what runs.
   { areas: ['ci'], patterns: ['scripts/ci-areas*', 'scripts/check-ci-workflow*', 'scripts/ci-local*', 'scripts/ci-push-base*', 'scripts/ci-rerun-starved*', 'scripts/ci-same-tree*', 'scripts/ci-watchdog*', 'scripts/ci-nightly-issue*', 'scripts/rust-toolchain-bump*', 'scripts/server-release-gate*', 'scripts/desktop-gpui-gate*'] },
   // Steps of both workflows (server.yml's Go, rust-native and deny jobs; desktop-gpui.yml's gpui jobs) and of both release flows.
-  { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
+  { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/lib/sha256*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
   // The release-notes rule of both release workflows (check-release-notes imports desktop-gpui-release-notes) and the
   // repository-wide private-reference scan.
   { areas: ['ci'], patterns: ['scripts/check-release-notes*', 'scripts/desktop-gpui-release-notes*', 'scripts/check-private-refs*'] },

@@ -14,6 +14,8 @@
 # Usage: fetch-libwebrtc.sh <target-triple> <out-dir> [--archive FILE]
 # Prints LK_CUSTOM_WEBRTC=<dir> on success (append it to $GITHUB_ENV). Exit 1 on a mismatch or bad usage.
 set -euo pipefail
+# shellcheck source=scripts/lib/sha256.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/sha256.sh"
 
 WEBRTC_SYS_BUILD_VERSION=0.3.21
 WEBRTC_TAG=webrtc-a545de4
@@ -64,7 +66,7 @@ if [ "$#" -eq 4 ]; then
 else
   curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 "$url" -o "$archive"
 fi
-printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status || {
+sha256_check "$sha256" "$archive" || {
   echo "fetch-libwebrtc: SHA-256 mismatch for $archive_name ($WEBRTC_TAG, webrtc-sys-build $WEBRTC_SYS_BUILD_VERSION)" >&2
   exit 1
 }
