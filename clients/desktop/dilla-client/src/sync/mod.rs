@@ -716,6 +716,11 @@ pub struct Engine {
     prepare_gate: tokio::sync::Mutex<()>,
     /// The community groups turned active whose removal feed is still owed (the publisher's gate reads it).
     removals_owed: RemovalsOwed,
+    /// When each group's leaves were last read again for a send or the voice loop ([`Engine::refresh_group_trust_once`]).
+    leaf_refreshes: Mutex<LeafRefreshes>,
+    /// The send catch-up queued on each group's lane and not started yet, with its id and its answer to come
+    /// ([`Engine::catch_up_detached`]): a later ask waits for it instead of queuing another.
+    send_catch_ups: Mutex<SendCatchUps>,
     /// Feature `testing` ([`Engine::hold_trust_passes`]): while held, a trust pass (and a commit's Add check) waits
     /// before it reads anything; the readers already past that wait are counted.
     #[cfg(feature = "testing")]
@@ -816,6 +821,8 @@ impl Engine {
             fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
             removals_owed: RemovalsOwed::default(),
+            leaf_refreshes: Mutex::default(),
+            send_catch_ups: Mutex::default(),
             gateway: Mutex::new(None),
             looked_at: Mutex::new(None),
             feeds_out: Arc::new(tokio::sync::Semaphore::new(FEEDS_OUT)),
@@ -1882,6 +1889,48 @@ impl Engine {
         }
     }
 
+    /// Feature `testing`: whether nothing is queued or running on `g`'s lane.
+    #[cfg(feature = "testing")]
+    pub(crate) fn lane_idle(&self, g: Gid) -> bool {
+        self.lanes.idle(&key(&g))
+    }
+
+    /// [`Self::catch_up`] as a job of its own on `g`'s lane: it runs to its end (the apply hook's work, the cursor armed
+    /// again) whoever waits for it, and the answer comes on the receiver (`None` until then; closed if the job was
+    /// dropped). A caller that stops waiting (a send that gives up) cuts nothing. Asks are merged: while one is queued
+    /// and not started, a later ask shares its answer, since it reads everything the later ask needs.
+    pub(crate) fn catch_up_detached(
+        self: &Arc<Self>,
+        g: Gid,
+    ) -> tokio::sync::watch::Receiver<Option<bool>> {
+        let mut pending = guard(&self.send_catch_ups);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        pending.0 += 1;
+        let id = pending.0;
+        let this = Arc::clone(self);
+        let job = async move {
+            // Started: a later ask is no longer covered by this one. Only this job's own entry goes.
+            {
+                let mut pending = guard(&this.send_catch_ups);
+                if pending.1.get(&g).is_some_and(|(at, _)| *at == id) {
+                    pending.1.remove(&g);
+                }
+            }
+            let read = this.catch_up_now(g, Source::CatchUp).await;
+            tx.send_replace(Some(read));
+        };
+        // Under the lock: a queued job cannot start (and take its entry out) between this check and the read below.
+        if self.lane_coalesce(&key(&g), "send-catch-up", job) {
+            pending.1.insert(g, (id, rx.clone()));
+            return rx;
+        }
+        match pending.1.get(&g) {
+            Some((_, queued)) => queued.clone(),
+            // Not reachable while the entry is kept under this lock; a closed receiver answers "not read".
+            None => rx,
+        }
+    }
+
     /// Reads `g` to the end after what its lane holds now, for a task that is on no lane; answers as
     /// [`Self::catch_up_now`].
     pub async fn catch_up(self: &Arc<Self>, g: Gid) -> bool {
@@ -1975,6 +2024,10 @@ impl Engine {
                     self.settle_commit(g).await;
                     self.backlog_read(g).await;
                     self.cursor_step(g).await;
+                    #[cfg(feature = "testing")]
+                    if let Some(device) = device {
+                        crate::client::read_faults::caught_up(device, g);
+                    }
                     CatchUpEnd::Read
                 }
                 Err(e) => {
@@ -4372,16 +4425,106 @@ impl Engine {
         self.refresh_trust_for(trust::Scope::All, None).await;
     }
 
+    /// [`Self::refresh_group_trust`] once per epoch and `within` ([`LeafRefreshes`]): a leaf that stays pending is not
+    /// read again and again. A caller that comes while such a read runs waits for it rather than getting nothing: its
+    /// send is built again on the leaves that read found. The read is a task of its own, so a caller that stops waiting
+    /// cuts nothing. Answers whether the group's leaves were read at this epoch, every list they asked for with it (by
+    /// this call, by the read it waited for, or by the one less than `within` ago): a read that failed is shared as one
+    /// that failed, so nobody decides on what a cached list says as if the list had been read again.
+    pub async fn refresh_group_trust_once(&self, g: Gid, within: Duration) -> bool {
+        let epoch = self.row(g).await.map(|r| r.epoch);
+        let ask = guard(&self.leaf_refreshes).ask(g, epoch, Instant::now(), within);
+        let mut done = match ask {
+            RefreshAsk::Fresh(read) => return read,
+            RefreshAsk::Wait(done) => done,
+            RefreshAsk::Start(tx) => {
+                let done = tx.subscribe();
+                let Some(this) = self.me.upgrade() else {
+                    return false;
+                };
+                this.clone().spawn_watched(async move {
+                    let read = this.refresh_group_trust(g).await;
+                    tx.send_replace(Some(read));
+                });
+                done
+            }
+        };
+        let ended = done.wait_for(Option::is_some).await;
+        ended.is_ok_and(|read| *read == Some(true))
+    }
+
     /// controller.ts `refreshGroupTrust`: forgets which leaves of `g` were already fetched and reads them again, at once
     /// and only them, for somebody who waits (a send, a call). A pass already running steps aside after the person it is
     /// at, and what it did for `g` does not count: this never returns before the group's leaves were read after the
-    /// call.
-    pub async fn refresh_group_trust(&self, g: Gid) {
+    /// call. Answers whether every list they asked for was read ([`trust::TrustMemory::group_read`]).
+    pub async fn refresh_group_trust(&self, g: Gid) -> bool {
         let scope = trust::Scope::Group {
             id: g,
             again: trust::Again::Every,
         };
         self.refresh_group_scope(scope).await;
+        self.trust.lock().await.group_read(&g)
+    }
+}
+
+/// The send catch-ups not started yet ([`Engine::catch_up_detached`]): the last id given, and per group the queued
+/// one's id and its answer to come.
+type SendCatchUps = (
+    u64,
+    HashMap<Gid, (u64, tokio::sync::watch::Receiver<Option<bool>>)>,
+);
+
+/// `m`, poisoned or not.
+fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How a read of a group's leaves ended: `None` while it runs, then whether every list was read.
+type LeafRead = tokio::sync::watch::Receiver<Option<bool>>;
+
+/// When each group's leaves were last read again, at which epoch, and how that read ended, if it has
+/// ([`Engine::refresh_group_trust_once`]).
+#[derive(Default)]
+pub(crate) struct LeafRefreshes(HashMap<Gid, (Option<u64>, Instant, LeafRead)>);
+
+/// What [`LeafRefreshes::ask`] answers.
+pub(crate) enum RefreshAsk {
+    /// Read them: send how the read went on it when it has ended.
+    Start(tokio::sync::watch::Sender<Option<bool>>),
+    /// A read of this epoch runs: wait for it to end.
+    Wait(LeafRead),
+    /// They were read at this epoch less than `within` ago: whether every list was.
+    Fresh(bool),
+}
+
+impl LeafRefreshes {
+    /// Whether `g`'s leaves are to be read again at `epoch` now, or a read of them runs, or was done at the same epoch less
+    /// than `within` ago. A new epoch (somebody joined or left) and a read whose task went without ending start a read.
+    /// Entries older than `within` whose read ended go.
+    pub(crate) fn ask(
+        &mut self,
+        g: Gid,
+        epoch: Option<u64>,
+        now: Instant,
+        within: Duration,
+    ) -> RefreshAsk {
+        self.0.retain(|_, (_, at, done)| {
+            now.saturating_duration_since(*at) < within || done.borrow().is_none()
+        });
+        if let Some((e, _, done)) = self.0.get(&g)
+            && *e == epoch
+        {
+            if let Some(read) = *done.borrow() {
+                return RefreshAsk::Fresh(read);
+            }
+            // Still running, unless its sender went without ending it.
+            if done.has_changed().is_ok() {
+                return RefreshAsk::Wait(done.clone());
+            }
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        self.0.insert(g, (epoch, now, rx));
+        RefreshAsk::Start(tx)
     }
 }
 

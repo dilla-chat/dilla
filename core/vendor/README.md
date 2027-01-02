@@ -302,7 +302,7 @@ Apache-2.0. The published copy is the first commit that adds it (`vendor: liveki
 published`): the published crate minus its `Cargo.lock`, so the diff of that commit's successor
 shows the whole patch. Patched into the root workspace (`[patch.crates-io]`, 2026-11-22).
 
-Two changes.
+Three changes.
 
 The first change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
 negotiation stops. dillad's SFU asks for fast publish, and `execute_negotiation_with_retry` sends the
@@ -439,8 +439,28 @@ Then run `starting_a_camera_does_not_rebuild_the_videos_being_watched`. Each pee
 `BWE Setting start bitrate to: 1000 kbps` (at the offer, after a `300 kbps` line from the join) and
 `SetStartBitrate 1000000` (at the answer). `SetStartBitrate 300000` means the start no longer takes effect.
 
-Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section. Remove this
-copy when both changes are gone.
+Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section.
+
+The third change (2027-01-02, `src/room/participant/mod.rs`, `DILLA PATCH`): a local track's mutes reach the SFU in the
+order they were made. Upstream's `add_publication` spawned a task for each mute and each unmute, and each task sent its
+own press's value. Two presses a moment apart ran as two tasks at once, and the later one could reach the SFU first.
+The SFU then kept the track muted behind a microphone the person had unmuted, forwarded none of it, and nobody heard
+them until their next press; or the other way round, the SFU showed them unmuted while muted (the track itself stayed
+disabled, so no audio left). dilla-media's `a_mute_during_a_pending_republish_is_on_the_new_track` met it on PR #341's
+CI: the republish's track is muted as it is attached and unmuted a few milliseconds later. Now a task waits for its
+turn (one `tokio::sync::Mutex` per publication, `tell_mute`) and sends the publication's mute as it is then. The last
+turn starts after the last press and reads what that press left, and each turn sends before the next begins, so the
+SFU's last message is the track's state. A burst of presses still sends at least one message per press, as upstream
+did: a press through `LocalTrackPublication::mute` or `unmute` (dilla-media's reconnect path) sends two, one from the
+track's hook and one from the publication's own callback.
+
+Pinned by dilla-media's `quick_presses_leave_the_sfu_where_the_switch_ends` (tests/call.rs, in CI's media call tests):
+40 bursts of 20 quick press pairs. After each of the 20 that end unmuted Bob must hear Alice; on the SDK as published
+about 1 such round in 7 failed (3 of 4 runs of 10 rounds). After each of the 20 that end muted Bob must hear nothing.
+That half holds the client's mute after a burst, not the SFU's: a muted track is disabled and its feeder sends nothing,
+so Bob hears nothing whatever the SFU was told. What the SFU shows others (muted or not) is not read by any test.
+
+Drop this change when upstream tells the SFU a track's mutes in order. Remove this copy when all three changes are gone.
 
 ## cpal 0.18.2
 

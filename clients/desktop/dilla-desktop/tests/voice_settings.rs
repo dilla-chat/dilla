@@ -382,6 +382,11 @@ fn automatic_enhances_test_and_call_enforces_ptt() {
     let (loader, _) = no_model();
     let mut shut = settings();
     shut.threshold_db = 0;
+    // The gate is under test, not the echo canceller: as in `under_threshold_not_sent_threshold_persists`, the steady
+    // tone the loopback plays is the canceller's reference, and it looks like its own echo. Once the key opens the gate
+    // the canceller may converge on it and take the tone out (a tail rms of about 130 where the tone is about 20000)
+    // when the 10 ms cadence slips on a busy runner (the nightly run of 2027-01-01).
+    shut.echo = false;
     let events = Events::default();
     let test = start(&host, shut.clone(), loader.clone(), &events);
     wait_until("the microphone", || host.inputs_open() == 1);

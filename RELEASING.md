@@ -31,6 +31,21 @@ The notes are for the people who run or use the product, in plain words: what ch
 upgrading and what to do to roll back. Notes for tags from before the split stay in `docs/deploy/releases/`, where the
 old tags find them.
 
+Desktop notes above `0.2.0-alpha.54` also have a `## What's new` section, after the opening paragraph about server
+compatibility. It becomes the Microsoft Store listing's "What's new in this version", so write it for a Store customer:
+2 to 4 lines, as paragraphs or list items, about what they will notice. No ids, no issue or pull request numbers, no
+wire or server version talk.
+
+```markdown
+## What's new
+
+- A new device gets your message history within minutes.
+- Messages show as soon as they arrive after a reconnect.
+```
+
+`npm run check:release-notes` demands a non-empty section. The submission sends it as plain text, cut at the end of a
+sentence or line within 1500 characters, and fails before it asks the Store anything when the section is missing.
+
 Every notes file has **exactly one line** that reads `Wire: <N>`, for example `Wire: 7`: the wire version that
 release speaks. The newest file of each product (by version, not by name) must state the wire the code speaks now,
 which is `WireVersion` in `internal/auth/session.go` and `WIRE_VERSION` in `core/dilla-core/src/lib.rs`; those two must
@@ -166,8 +181,8 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
 
 1. In the pull request that ships the release, set `version` in `clients/desktop/dilla-desktop/Cargo.toml` to the
    release's version (`0.2.0-alpha.N`), with its `Cargo.lock` line, and write
-   `docs/releases/desktop/0.2.0-alpha.N.md` with its `Wire:` line. The tag must equal the Cargo version: the gate
-   refuses anything else.
+   `docs/releases/desktop/0.2.0-alpha.N.md` with its `Wire:` line and its `## What's new` section. The tag must equal the
+   Cargo version: the gate refuses anything else.
 2. Merge it. You do not wait for a second CI run on the merge commit. The tag job needs a green `desktop-gpui`
    `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
    counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
@@ -360,8 +375,9 @@ checks the tag is a `desktop-v<x.y.z>-alpha.<n>` tag whose release is published,
 that `gh attestation verify` ties it to `build-win`'s build-provenance attestation in that very run, then runs
 `scripts/msstore-submit.mjs` like `store-submit` does. Running it is your decision that the app is listed: it submits
 even while `store-identity.json` still says `"listed": false`. Like `store-submit`, it deletes a pending draft
-submission first and refuses a version at or below what the Store already has, so a re-run is safe. It works while the
-artifact lasts (30 days after the release). Use it for a release whose `store-submit` skipped or failed.
+submission first and refuses a version at or below what the Store already has, so a re-run is safe. The listing's text comes from the
+notes' `## What's new` section on `main`, so it refuses a release up to alpha.54 unless its notes gain one. It works
+while the artifact lasts (30 days after the release). Use it for a release whose `store-submit` skipped or failed.
 
 **`store-auth-check.yml`** (Run workflow, on `main`) proves the credentials without submitting anything: it makes one
 read-only call and prints `token: federated` (or `token: secret`) and `app: readable`. It fails unless auth is

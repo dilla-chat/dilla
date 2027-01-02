@@ -25,7 +25,8 @@
 //! a part, the type 7) drops the request until the next signal or ready pass: nothing sleeps and nothing retries. Any
 //! failure past the claim leaves the claim to lapse, and a share whose parts were not all stored never queues a type 7.
 //! A request parked after its claim (its group held meanwhile) is answered again under this device's own claim while it
-//! is live: the instance refuses a second claim of it then.
+//! is live: the instance refuses a second claim of it then. Its claim is kept too while such a request, refused on that
+//! replay for its joiner's list, waits for the list.
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
@@ -327,9 +328,15 @@ pub(crate) fn all_opted_in(required: &BTreeSet<[u8; 16]>, opt_ins: &[OptIn]) -> 
             .all(|u| opt_ins.iter().any(|o| o.user.0 == *u && o.on))
 }
 
-/// A request kept for its joiner's list ([`Sharer::wait_for_list`]): itself while it may be answered again (`None` once
-/// its replays are spent), and how often it was.
-type ForList = (Option<Wanted>, u8);
+/// The requests kept for their joiners' lists ([`Sharer::wait_for_list`]).
+#[derive(Default)]
+struct ForLists {
+    /// Each request that may be answered again, with how often it was kept. At most [`PARKED_MAX`].
+    waiting: HashMap<[u8; 16], (Wanted, u8)>,
+    /// The requests that spent their [`LIST_REPLAYS`] this start: dropped from `waiting`, never kept again. A request
+    /// is kept only while `waiting` and `spent` together hold fewer than [`SPENT_MAX`], so every kept one has room here.
+    spent: HashSet<[u8; 16]>,
+}
 
 /// The sharer's memory: the requests being worked on, and what waits for a group's outbox to change.
 #[derive(Default)]
@@ -342,17 +349,17 @@ pub(crate) struct Sharer {
     /// Requests refused only because the joiner's signed list could not be read or was never accepted yet
     /// ([`Outcome::JoinerListUntrusted`]), by request, with how often: answered again, every check run anew, once a
     /// trust pass takes that joiner's list ([`on_lists_taken`]), at most [`LIST_REPLAYS`] times a start. At most
-    /// [`PARKED_MAX`].
-    /// `None` once its replays are spent: its count stays, so a later refusal does not start it again.
-    for_list: Mutex<HashMap<[u8; 16], ForList>>,
+    /// [`PARKED_MAX`]. One that spent its replays is dropped and remembered as spent (at most [`SPENT_MAX`] a start), so
+    /// a later refusal does not start it again.
+    for_list: Mutex<ForLists>,
     /// The newest request of each channel that came while the lists are the last start's ([`on_wanted`]). At most
     /// [`PARKED_MAX`].
     early: Mutex<HashMap<[u8; 16], Wanted>>,
     /// This device's own claims, by request: the claim's expiry (unix seconds by the instance's clock), recorded from
     /// the instance's `200` to this device's claim and nothing else. A request parked after its claim
     /// ([`still_readable`]) is answered again under it ([`claim_once`]): the instance refuses a second claim while this
-    /// one is live (409). Forgotten on every outcome but a park ([`Sharer::settle`]), and once it lapsed; one near its
-    /// expiry is waited out before the request is claimed again.
+    /// one is live (409). Forgotten on every outcome but a park or a wait for the joiner's list ([`Sharer::settle`]),
+    /// and once it lapsed; one near its expiry is waited out before the request is claimed again.
     claimed: Mutex<HashMap<[u8; 16], u64>>,
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
@@ -438,52 +445,74 @@ impl Sharer {
     }
 
     /// Keeps `w` to answer again once a trust pass takes its joiner's list (`wait`), up to [`LIST_REPLAYS`] times a
-    /// start, or forgets it (any other outcome). Whether it was kept.
+    /// start, or forgets it (any other outcome). One refused a further time once its replays are spent is dropped and
+    /// remembered as spent; a spent one is never kept again this start. A new one is kept only while there is room
+    /// among the waiting ([`PARKED_MAX`]) and the spent ([`SPENT_MAX`]). Whether it was kept.
     fn wait_for_list(&self, w: Wanted, wait: bool) -> bool {
-        let mut waiting = self
+        let mut lists = self
             .for_list
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ForLists { waiting, spent } = &mut *lists;
         if !wait {
             waiting.remove(&w.request_id);
             return false;
         }
-        let tries = waiting.get(&w.request_id).map_or(0, |(_, n)| *n);
-        if waiting.len() >= PARKED_MAX && !waiting.contains_key(&w.request_id) {
+        if spent.contains(&w.request_id) {
             return false;
         }
+        let tries = match waiting.get(&w.request_id) {
+            Some((_, n)) => *n,
+            None if waiting.len() >= PARKED_MAX || waiting.len() + spent.len() >= SPENT_MAX => {
+                return false;
+            }
+            None => 0,
+        };
         if tries >= LIST_REPLAYS {
-            waiting.insert(w.request_id, (None, tries));
+            waiting.remove(&w.request_id);
+            spent.insert(w.request_id);
             return false;
         }
         let kept = Wanted {
             depth_wire: None,
             ..w
         };
-        waiting.insert(w.request_id, (Some(kept), tries + 1));
+        waiting.insert(w.request_id, (kept, tries + 1));
         true
     }
 
-    /// The requests that waited for the list of one of `users`: taken out to be answered again (a refusal for the same
-    /// reason keeps them once more, [`Sharer::wait_for_list`], with their count).
+    /// The requests that wait for the list of one of `users`, copied to be answered again. They stay kept until their
+    /// replay settles ([`Sharer::settle`]): a refusal for the same reason counts one more try
+    /// ([`Sharer::wait_for_list`]), any other outcome forgets them. A replay that finds the request already being
+    /// worked on ([`answer`]) does nothing: that lists-taken signal is lost for it. If the running task is refused for
+    /// the list, the request waits for a later trust pass that takes the list, or for the next ready; nothing is shared
+    /// meanwhile (fails closed).
     fn take_for_lists(&self, users: &HashSet<[u8; 16]>) -> Vec<Wanted> {
-        let waiting = self
+        let lists = self
             .for_list
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        waiting
+        lists
+            .waiting
             .values()
-            .filter_map(|(w, _)| *w)
+            .map(|(w, _)| *w)
             .filter(|w| users.contains(&w.joiner_user))
             .collect()
     }
 
-    /// What `outcome` leaves of `w`: kept, with its claim, when it is parked ([`Outcome::RemovalsUnread`]); kept for its
-    /// joiner's list ([`Outcome::JoinerListUntrusted`], refused before any claim); else the request and its claim are
-    /// forgotten.
+    /// What `outcome` leaves of `w`: kept, with its claim, when it is parked ([`Outcome::RemovalsUnread`]) or kept for
+    /// its joiner's list ([`Outcome::JoinerListUntrusted`]); else the request and its claim are forgotten.
+    ///
+    /// A first try is refused for the list before it claims, but a request parked after its claim is answered again on
+    /// the release with every check, and that replay may be refused for the list (the trust refresh finds the joiner's
+    /// list not read yet). It then waits for the list instead of the gate, and its claim goes with it: the instance
+    /// answers a second claim of this device's own live one 409, so claiming again on the list replay would end it as
+    /// `ClaimConflict`. It is not kept parked too: a release would answer it again, refused for the list each time,
+    /// past [`LIST_REPLAYS`]. Spent, or not kept for want of room, it forgets its claim (the claim lapses at the
+    /// instance).
     fn settle(&self, w: Wanted, outcome: Outcome) {
-        self.wait_for_list(w, outcome == Outcome::JoinerListUntrusted);
-        if !self.park(w, outcome == Outcome::RemovalsUnread) {
+        let waits = self.wait_for_list(w, outcome == Outcome::JoinerListUntrusted);
+        if !self.park(w, outcome == Outcome::RemovalsUnread) && !waits {
             self.claimed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -703,6 +732,8 @@ pub(crate) fn on_ready(inner: &Arc<Inner>) {
 const PARKED_MAX: usize = 64;
 /// How often in a start a request refused for its joiner's list is answered again when that list is taken.
 const LIST_REPLAYS: u8 = 3;
+/// The most requests a start remembers as spent ([`Sharer::wait_for_list`]).
+const SPENT_MAX: usize = 4 * PARKED_MAX;
 
 /// The gate released a group ([`crate::client::Inner::removals_released`] moved): every request parked as
 /// [`Outcome::RemovalsUnread`] is answered again, one at a time, with every check.
@@ -2473,5 +2504,134 @@ mod tests {
         assert!(!sharer.parked().contains(&w.request_id), "no room");
         assert!(sharer.claims().is_empty(), "not parked: forgotten");
         assert_eq!(claims_sent(&fake), 3);
+    }
+
+    /// A request id of its own for the list tests: `tag` and `i` set its first two bytes.
+    fn nth(tag: u8, i: usize) -> Wanted {
+        let mut request_id = [0; 16];
+        request_id[0] = tag;
+        request_id[1] = u8::try_from(i).unwrap();
+        Wanted {
+            request_id,
+            ..PARKED_REQUEST
+        }
+    }
+
+    /// #338 review: a request that spent its [`LIST_REPLAYS`] is dropped from the requests waiting for a list, so the
+    /// spent ones never fill [`PARKED_MAX`] for the rest of the start; it is remembered as spent, so the same request
+    /// refused again in the start is not kept again.
+    #[test]
+    fn a_spent_request_leaves_room_and_is_not_kept_again() {
+        let sharer = Sharer::default();
+        let joiner = HashSet::from([JOINER]);
+        for i in 0..PARKED_MAX {
+            let w = nth(0x90, i);
+            for _ in 0..=LIST_REPLAYS {
+                sharer.settle(w, Outcome::JoinerListUntrusted);
+            }
+        }
+        assert!(sharer.take_for_lists(&joiner).is_empty(), "all spent");
+        let fresh = nth(0x91, 0);
+        sharer.settle(fresh, Outcome::JoinerListUntrusted);
+        assert_eq!(
+            sharer.take_for_lists(&joiner),
+            vec![Wanted {
+                depth_wire: None,
+                ..fresh
+            }],
+            "the spent ones leave room"
+        );
+        // A spent request refused again (the next ready names it) is not kept for a fourth replay.
+        sharer.settle(nth(0x90, 0), Outcome::JoinerListUntrusted);
+        assert_eq!(
+            sharer.take_for_lists(&joiner).len(),
+            1,
+            "only the fresh one"
+        );
+    }
+
+    /// #338 review: the spent requests are remembered up to [`SPENT_MAX`] a start; past it a new request is not kept
+    /// for its list at all (it waits for the next ready), so no request can start its replays over.
+    #[test]
+    fn the_spent_requests_are_bounded() {
+        let sharer = Sharer::default();
+        let joiner = HashSet::from([JOINER]);
+        for i in 0..SPENT_MAX {
+            let w = nth(0xa0 + u8::try_from(i / 256).unwrap(), i % 256);
+            for _ in 0..=LIST_REPLAYS {
+                sharer.settle(w, Outcome::JoinerListUntrusted);
+            }
+        }
+        sharer.settle(nth(0xb0, 0), Outcome::JoinerListUntrusted);
+        assert!(sharer.take_for_lists(&joiner).is_empty(), "no room left");
+    }
+
+    /// #338 review: a request parked after its claim (`RemovalsUnread`), replayed on the release and refused there as
+    /// `JoinerListUntrusted` (the trust refresh of the replay found the joiner's list not read yet), keeps its claim while
+    /// it waits for the list. Without it the list replay claimed again, and the instance answered this device's own live
+    /// claim 409: `ClaimConflict`, the share lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_request_refused_for_the_list_keeps_its_claim() {
+        let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600), (409, 0)]);
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        sharer.settle(w, Outcome::RemovalsUnread);
+        let released = sharer.take_parked();
+        assert_eq!(released.len(), 1);
+        sharer.settle(released[0], Outcome::JoinerListUntrusted);
+        assert!(
+            sharer.parked().is_empty(),
+            "waits for the list, not the gate"
+        );
+        assert_eq!(sharer.claims(), vec![(w.request_id, now + 600)], "kept");
+        let replayed = sharer.take_for_lists(&HashSet::from([JOINER]));
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(
+            claim_once(&inner, &sharer, replayed[0].request_id).await,
+            Ok(now + 600),
+            "its own live claim, not a second POST"
+        );
+        assert_eq!(claims_sent(&fake), 1);
+        // Spent, it forgets the claim with it.
+        for _ in 0..LIST_REPLAYS {
+            sharer.settle(w, Outcome::JoinerListUntrusted);
+        }
+        assert!(sharer.take_for_lists(&HashSet::from([JOINER])).is_empty());
+        assert!(sharer.claims().is_empty(), "spent: forgotten");
+    }
+
+    /// #338 review: a request parked after its claim, refused for its list on the release while the requests waiting for
+    /// a list are full ([`PARKED_MAX`]), is kept nowhere: its claim is forgotten with it (it lapses at the instance).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_request_with_no_room_to_wait_forgets_its_claim() {
+        let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600)]);
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        for i in 0..PARKED_MAX {
+            sharer.settle(nth(0xc0, i), Outcome::JoinerListUntrusted);
+        }
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        assert_eq!(claims_sent(&fake), 1);
+        sharer.settle(w, Outcome::RemovalsUnread);
+        assert_eq!(sharer.claims(), vec![(w.request_id, now + 600)], "parked");
+        let released = sharer.take_parked();
+        assert_eq!(released.len(), 1);
+        sharer.settle(released[0], Outcome::JoinerListUntrusted);
+        assert!(sharer.parked().is_empty(), "not parked again");
+        assert!(
+            !sharer
+                .take_for_lists(&HashSet::from([JOINER]))
+                .iter()
+                .any(|k| k.request_id == w.request_id),
+            "no room to wait"
+        );
+        assert!(sharer.claims().is_empty(), "kept nowhere: forgotten");
     }
 }
