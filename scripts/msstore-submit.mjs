@@ -139,6 +139,25 @@ const SECTION_END = /^(?:#{1,2} |(?:Wire|Server):)/;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])(?:\s+|$)/;
 /** What the listing cannot show as plain text: a subheading, table, quote or code fence. */
 const NOT_PROSE = /^\s*(?:#{3,6} |\||>|```|~~~)/;
+/** A code fence's line (CommonMark: up to three spaces, then three or more backticks or tildes). */
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Whether each line is in a fenced code block, its fences included: a heading there is an example, not the notes' own.
+ * A fence is closed by a bare fence of its kind and at least its length; one never closed runs to the end.
+ */
+function fencedLines(lines) {
+  let open = '';
+  return lines.map((line) => {
+    const fence = FENCE.exec(line)?.[1];
+    if (!open) {
+      open = fence ?? '';
+      return Boolean(fence);
+    }
+    if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = '';
+    return true;
+  });
+}
 
 /** The section's paragraphs and list items (`item`), each with its wrapped lines joined. */
 function blocksOf(lines) {
@@ -162,9 +181,10 @@ function blocksOf(lines) {
  */
 export function storeReleaseNotes(markdown) {
   const lines = markdown.replace(/^\uFEFF/, '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/);
-  const heading = lines.findIndex((line) => STORE_HEADING.test(line));
+  const fenced = fencedLines(lines);
+  const heading = lines.findIndex((line, i) => !fenced[i] && STORE_HEADING.test(line));
   if (heading < 0) throw new Error('the release notes have no "## What\'s new" section');
-  const end = lines.findIndex((line, i) => i > heading && SECTION_END.test(line));
+  const end = lines.findIndex((line, i) => i > heading && !fenced[i] && SECTION_END.test(line));
   const text = blocksOf(lines.slice(heading + 1, end < 0 ? lines.length : end))
     .map(({ item, text: block }) => ({ item, plain: plainText(block) }))
     .filter(({ plain }) => plain)

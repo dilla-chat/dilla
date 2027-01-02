@@ -529,6 +529,20 @@ test('notes without a What\'s new section are refused', () => {
   }
 });
 
+test('a What\'s new heading inside a fenced example is not the section', () => {
+  const example = (fence) => `# t\n\nThe notes look like this:\n\n${fence}markdown\n## What's new\n\n- Only an example.\n${fence}\n\n`;
+  for (const fence of ['```', '~~~', '````']) {
+    // A sample before the real section: the real one is the listing's.
+    assert.equal(storeReleaseNotes(`${example(fence)}## What's new\n\n- The real one.\n\nWire: 10\n`), '\u2022 The real one.', fence);
+    // A sample and no real section: there is none.
+    assert.throws(() => storeReleaseNotes(`${example(fence)}Wire: 10\n`), /no "## What's new" section/, fence);
+  }
+  // A fence is closed only by one of its kind and at least its length; one never closed runs to the end.
+  for (const markdown of ['````\n```\n## What\'s new\n\nx\n````\n', '~~~\n```\n## What\'s new\n\nx\n~~~\n', '```\n## What\'s new\n\nx\n']) {
+    assert.throws(() => storeReleaseNotes(markdown), /no "## What's new" section/, JSON.stringify(markdown));
+  }
+});
+
 test('missing or empty release notes fail before any request', async () => {
   for (const [notes, needle] of [
     [async () => { throw Object.assign(new Error('/secret/path'), { code: 'ENOENT' }); }, /release notes \(docs\/releases\/desktop\/<version>\.md\) cannot be read/],

@@ -196,9 +196,13 @@ test('desktop notes above alpha.54 need a What\'s new section the Store can take
   // The files up to alpha.54 shipped without one, and server notes never need it.
   assert.deepEqual(check({ 'desktop/0.2.0-alpha.53.md': 'Wire: 7\n', 'desktop/0.2.0-alpha.54.md': 'Wire: 7\n', 'server/0.9.0.md': 'Wire: 7\n' }), []);
   assert.deepEqual(check({ 'desktop/0.2.0-alpha.55.md': '# a\n\n## What\'s new\n\n- Faster.\n\nWire: 7\n' }), []);
+  // A fenced sample of the section before the real one is not the section (the parser is the submission's).
+  const sample = '# a\n\n```markdown\n## What\'s new\n\n- An example.\n```\n\n';
+  assert.deepEqual(check({ 'desktop/0.2.0-alpha.55.md': `${sample}## What's new\n\n- Faster.\n\nWire: 7\n` }), []);
   for (const [text, needle] of [
     ['# a\n\nWire: 7\n', /no "## What's new" section/],
     ['# a\n\n## What\'s new\n\nWire: 7\n', /section is empty/],
+    [`${sample}Wire: 7\n`, /no "## What's new" section/],
   ]) {
     // Every file above alpha.54 is asked, not only the newest.
     const problems = check({ 'desktop/0.2.0-alpha.55.md': text, 'desktop/0.2.0-alpha.100.md': '## What\'s new\n\nFaster.\n\nWire: 7\n' });
