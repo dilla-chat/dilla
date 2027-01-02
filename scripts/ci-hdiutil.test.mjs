@@ -27,7 +27,7 @@ echo "/dev/disk4s1  ${root}/mnt"
   const run = (...args) => {
     const result = spawnSync('bash', [script, ...args], {
       encoding: 'utf8',
-      env: { PATH: `${root}:${process.env.PATH}`, DILLA_HDIUTIL_WAIT: '0' },
+      env: { PATH: `${root}:${process.env.PATH}`, DILLA_HDIUTIL_WAIT: '0', DILLA_HDIUTIL_CREATE_WAIT: '0' },
     });
     const calls = existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8').trim().split('\n') : [];
     return { ...result, calls };
@@ -87,11 +87,48 @@ test('a busy detach is tried again, then forced once the tries are spent', () =>
 test('a wrong argument count is a usage error that never runs hdiutil', () => {
   const r = runner([]);
   try {
-    for (const args of [[], ['attach', '/tmp/dmg'], ['detach'], ['mount', '/tmp/dmg']]) {
+    for (const args of [[], ['attach', '/tmp/dmg'], ['detach'], ['create'], ['mount', '/tmp/dmg']]) {
       const result = r.run(...args);
       assert.equal(result.status, 2, args.join(' '));
       assert.match(result.stderr, /usage:/);
     }
     assert.deepEqual(r.run('attach', '/tmp/dmg').calls, []);
   } finally { r.dispose(); }
+});
+
+const CREATE = ['create', '-volname', 'Dilla', '-srcfolder', '/tmp/dmgroot', '-ov', '-format', 'ULFO'];
+const BUSY = 'hdiutil: create failed - Resource busy';
+
+test('a create answered "Resource busy" is tried again, its partial image removed first (PR #342)', () => {
+  const r = runner([[1, BUSY], [1, BUSY]]);
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-hdiutil-dmg-'));
+  const dmg = join(dir, 'dilla.dmg');
+  try {
+    writeFileSync(dmg, 'partial');
+    const result = r.run(...CREATE, dmg);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls, Array(3).fill(`${CREATE.join(' ')} ${dmg}`));
+    assert.match(result.stderr, /hdiutil create failed with a transient answer \(try 1 of 4\)/);
+    assert.match(result.stderr, /\(try 2 of 4\)/);
+    assert.ok(!existsSync(dmg), 'the partial image went before the next try');
+  } finally { r.dispose(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a create that stays busy fails after four tries; any other create failure is the answer at once', () => {
+  const busy = runner(Array.from({ length: 5 }, () => [1, BUSY]));
+  try {
+    const result = busy.run(...CREATE, '/tmp/dilla.dmg');
+    assert.equal(result.status, 1);
+    assert.equal(result.calls.length, 4);
+  } finally { busy.dispose(); }
+  // "Resource temporarily unavailable" is an attach's transient, not a create's: only "Resource busy" is tried again.
+  for (const other of ['hdiutil: create failed - No space left on device', EAGAIN.replace('attach', 'create')]) {
+    const r = runner([[1, other]]);
+    try {
+      const result = r.run(...CREATE, '/tmp/dilla.dmg');
+      assert.equal(result.status, 1, other);
+      assert.equal(result.calls.length, 1, other);
+      assert.ok(result.stderr.includes(other.split(' - ')[1]), result.stderr);
+    } finally { r.dispose(); }
+  }
 });

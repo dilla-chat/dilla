@@ -159,7 +159,8 @@ dmg_kb=$(du -sk "$dmgroot" | cut -f 1)
 dmg_mb=$(( dmg_kb * 5 / 4 / 1024 + 32 ))
 df -h "$work" "$out"
 echo "desktop-gpui-package-mac: DMG folder ${dmg_kb} KB, image ${dmg_mb} MB"
-hdiutil create -volname Dilla -srcfolder "$dmgroot" -size "${dmg_mb}m" -ov -format ULFO "$dmg"
+# A runner's DiskImages may answer "create failed - Resource busy" (PR #342): scripts/ci-hdiutil.sh tries that again.
+bash "$root/scripts/ci-hdiutil.sh" create -volname Dilla -srcfolder "$dmgroot" -size "${dmg_mb}m" -ov -format ULFO "$dmg"
 if [ "$keyed" = 1 ]; then
   codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$dmg"
   notarize "$dmg"
