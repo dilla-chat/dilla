@@ -281,7 +281,6 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
-      - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"
       - run: bash clients/phone-engine/build-ios.sh simulator
       - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"
       - run: sh clients/ios/scripts/generate.sh

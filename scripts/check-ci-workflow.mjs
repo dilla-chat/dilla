@@ -221,7 +221,7 @@ const REQUIRED_STEPS = {
     'runs-on: xcode-27',
     'DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer',
     '- run: rustup target add aarch64-apple-ios-sim',
-    '- run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"',
+    // Where build-ios.sh keeps the libwebrtc it fetches and checks by digest itself (scripts/lib/pinned-libwebrtc.sh).
     'PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc',
     '- run: bash clients/phone-engine/build-ios.sh simulator',
     '- run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"',

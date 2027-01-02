@@ -2184,7 +2184,6 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['the iOS job on the engine\'s inputs too, a Mac for every dilla-client change', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", 'job "ios" must carry the job-level if:'],
     ['the iOS job on the image\'s default Xcode', '      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n', '', 'job "ios" is missing: DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer'],
     ['the iOS job on another image', '    runs-on: xcode-27\n', '    runs-on: macos-15\n', 'job "ios" is missing: runs-on: xcode-27'],
-    ['the iOS engine without its checked libwebrtc', '      - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"\n', '', 'job "ios" is missing: - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim'],
     ['the checked libwebrtc where the engine does not look', '      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc\n', '', 'job "ios" is missing: PHONE_ENGINE_LIBWEBRTC:'],
     ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh simulator'],
     ['an XcodeGen of the image, unchecked', '      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/fetch-xcodegen.sh'],
@@ -2654,7 +2653,7 @@ const UNFOLLOWED = {
   // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
   'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
   // The engine build's two helpers, run by their test through bash on workspaces and folders it writes (no package imported).
-  'scripts/phone-engine-build.test.mjs': { calls: 4, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh'] },
+  'scripts/phone-engine-build.test.mjs': { calls: 5, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh', 'scripts/lib/pinned-libwebrtc.sh'] },
 };
 
 /**
