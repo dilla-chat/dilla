@@ -48,10 +48,8 @@ import ScreenModels
   @ObservationIgnored private var leftRoom: String?
   /// The person sheet's values of this call, by person: their volume and the mute for this phone alone.
   @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
-  /// The dock as the person's presses leave it, until the room shows what those presses ask, or a view comes after the last press
-  /// was answered: a second press before then turns the first around, and it never stands in for what the room shows longer.
-  @ObservationIgnored private var pressed: (dock: DockState, press: Int, answered: Bool)?
-  @ObservationIgnored private var presses = 0
+  /// The room's dock against the person's presses (DockPresses): what a press sends, and what the dock draws.
+  @ObservationIgnored private var presses = DockPresses(room: DockState())
   /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
   @ObservationIgnored private var joining = false
   /// The refresh that runs last: the next waits for it.
@@ -322,8 +320,6 @@ import ScreenModels
     // The one check for every page: a phone taken off the account, or signed out, shows nothing of it any more.
     if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
     var roomView: RoomView?
-    // The press answered before this read: only a view read after the answer is the engine's answer, and drops it.
-    let answered = pressed.flatMap { $0.answered ? $0.press : nil }
     if let voice { roomView = (try? await calls.run { voice.voiceRoom() }) ?? nil }
     let callBar = roomView.flatMap(Translate.callBar)
     var next = Translate.home(home, status: status, instance: instance.host)
@@ -336,7 +332,7 @@ import ScreenModels
     list.sheet = messages.state.sheet
     list.callBar = callBar
     messages.state = list
-    await showRoom(roomView, on: instance.host, answered: answered)
+    await showRoom(roomView, on: instance.host)
     if let preview, place == .voicePreview { await reload(preview) }
     conversation?.state.callBar = callBar
     if let page = conversation {
@@ -777,7 +773,7 @@ extension Session {
 
   /// Leave: the room goes at once, and the call with it.
   private func leaveCall() {
-    pressed = nil
+    presses = DockPresses(room: DockState(), after: presses.count)
     if let room { leftRoom = room.state.id.id }
     room = nil
     if place == .room { place = belowVoice }
@@ -786,7 +782,7 @@ extension Session {
 
   /// The room as the engine has it now, with the phone's route. Its end tells the system's call; while it lives, the system's mute
   /// shows the engine's.
-  private func showRoom(_ view: RoomView?, on host: String, answered: Int?) async {
+  private func showRoom(_ view: RoomView?, on host: String) async {
     guard let view else {
       // No call: a room still live goes; one that ended stays until it is closed.
       if let room, room.state.end == nil {
@@ -800,19 +796,11 @@ extension Session {
     let output = routes?.current ?? .speaker
     if let room, room.state.id.id == view.channelId {
       room.state = Translate.room(view, on: host, output: output, sheet: room.state.sheet)
-      // What the switches ask, compared, not the fields: the engine shows a deafened person muted.
-      let shown = room.state.dock
-      if let pressed, pressed.press == answered || pressed.dock.micPress == shown.micPress && pressed.dock.headsetPress == shown.headsetPress
-        || shown.micPress == nil && shown.headsetPress == nil
-      {
-        self.pressed = nil
-      } else if let pressed {
-        // Not taken yet: the room draws what the press asked, so a second tap sees it.
-        (room.state.dock.mic, room.state.dock.deafened) = (pressed.dock.mic, pressed.dock.deafened)
-      }
+      presses.read(room.state.dock)
+      draw(on: room)
     } else {
-      pressed = nil
       let page = Page<RoomState, RoomAction>(Translate.room(view, on: host, output: output))
+      presses = DockPresses(room: page.state.dock, after: presses.count)
       page.handle = { [weak self, unowned page] in self?.onRoom(page, $0) }
       (room, tuned) = (page, [:])
     }
@@ -831,45 +819,36 @@ extension Session {
     }
   }
 
-  /// A press of the dock's, kept until the room shows it, and drawn at once: its number.
-  private func pressing(_ dock: DockState, on page: Page<RoomState, RoomAction>) -> Int {
-    presses += 1
-    pressed = (dock, presses, false)
-    (page.state.dock.mic, page.state.dock.deafened) = (dock.mic, dock.deafened)
-    return presses
+  /// A press of the dock's: drawn at once, and sent; once the call has taken it the room is drawn again and read anew, as a refused
+  /// press changes nothing the engine would tell.
+  private func press(_ button: DockPresses.Button, on page: Page<RoomState, RoomAction>) {
+    guard page.state.end == nil, let (send, number) = presses.press(button) else { return }
+    draw(on: page)
+    Task {
+      switch send {
+      case .mute(let on): await phoneCall?.setMuted(on)
+      case .deafen(let on): await phoneCall?.setDeafened(on)
+      }
+      guard number == presses.count else { return }
+      presses.answered(number)
+      if room === page { draw(on: page) }
+      await refresh()
+    }
   }
 
-  /// The call has taken the press: the next view the room reads is the engine's answer, and the press is not kept past it. The room
-  /// is read now, as a refused press changes nothing the engine would tell.
-  private func answered(_ press: Int) {
-    guard pressed?.press == press else { return }
-    pressed?.answered = true
-    Task { await refresh() }
+  /// The switches as the presses leave them; the rest of the dock (the output) is the page's own.
+  private func draw(on page: Page<RoomState, RoomAction>) {
+    let drawn = presses.drawn
+    (page.state.dock.mic, page.state.dock.deafened) = (drawn.mic, drawn.deafened)
   }
 
   private func onRoom(_ page: Page<RoomState, RoomAction>, _ action: RoomAction) {
     let channelId = page.state.id.id
     switch action {
     case .back: place = belowVoice
-    case .mic, .magicTap:
-      // Only the person's own switch: no microphone, or a moderator's mute or deafen, is not theirs to open (DockState.micPress).
-      guard page.state.end == nil, page.state.dock.micPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let muted = dock.micPress
-      else { return }
-      (dock.mic, dock.deafened) = (muted ? .muted : .on, muted && dock.deafened)
-      let press = pressing(dock, on: page)
-      Task {
-        await phoneCall?.setMuted(muted)
-        answered(press)
-      }
-    case .deafen:
-      guard page.state.end == nil, page.state.dock.headsetPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let on = dock.headsetPress
-      else { return }
-      dock.deafened = on
-      let press = pressing(dock, on: page)
-      Task {
-        await phoneCall?.setDeafened(on)
-        answered(press)
-      }
+    // Only the person's own switch: no microphone, or a moderator's mute or deafen, is not theirs to open (DockState.micPress).
+    case .mic, .magicTap: press(.microphone, on: page)
+    case .deafen: press(.headset, on: page)
     case .leave: leaveCall()
     case .outputs: if let routes { page.state.sheet = .outputs(routes.outputs()) }
     case .pickOutput(let id):
