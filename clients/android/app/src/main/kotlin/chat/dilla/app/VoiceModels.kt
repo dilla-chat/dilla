@@ -1,5 +1,6 @@
 package chat.dilla.app
 
+import chat.dilla.model.CallBar
 import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
 import chat.dilla.model.OutputKind
@@ -21,6 +22,7 @@ class Calling(val call: PhoneCall, val desk: CallDesk) {
     fun dock(view: DockView): DockState = dockOf(view, output())
     fun read(voices: VoiceCalls): RoomSeen = desk.read { voices.voiceRoom() }
     fun seen(seen: RoomSeen): RoomView? = desk.seen(seen, ::dock)
+    fun bar(view: RoomView): CallBar? = callBarOf(view, desk.drawn(dock(view.dock)))
 }
 
 /** The running client's voice calls. */
@@ -102,7 +104,8 @@ class RoomModel(
             if (now.value.end == null && (view != null || !calling.call.isLive)) leavePage()
             return
         }
-        now.value = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet).copy(resumeRefused = now.value.resumeRefused)
+        val room = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet)
+        now.value = room.copy(dock = calling.desk.drawn(room.dock), resumeRefused = now.value.resumeRefused)
     }
 
     private fun leavePage() { if (nav.top == page) nav.back() }
@@ -139,6 +142,8 @@ class RoomModel(
             DockAction.ChooseOutput -> now.update { it.copy(sheet = RoomSheet.Outputs(calling.call.routeState.value.outputs)) }
             DockAction.Leave -> { calling.desk.leave(calling.call); leavePage() }
         }
+        // Drawn as pressed at once; the room's comes with the read after the answer.
+        now.update { it.copy(dock = calling.desk.drawn(it.dock)) }
     }
 
     private fun tune(id: RemoteId, to: Tuned, tell: VoiceCalls.(Tuned) -> Unit) {

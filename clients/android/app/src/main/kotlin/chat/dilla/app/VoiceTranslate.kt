@@ -85,10 +85,11 @@ internal fun roomOf(host: Host, view: RoomView, output: OutputKind, sheet: RoomS
 }
 
 /** The call's bar on Home, the messages and a conversation: rejoining wins, then any microphone but On is muted; none once the call is over. */
-internal fun callBarOf(view: RoomView): CallBar? {
+/** [dock]: as it is drawn (CallDesk.drawn), which is ahead of the room's while a press is unanswered. */
+internal fun callBarOf(view: RoomView, dock: DockState): CallBar? {
     if (view.end != null || view.phase == CallPhase.Ended) return null
-    val state = if (view.phase == CallPhase.Rejoining) CallBarState.Rejoining else if (view.dock.mic == MicView.On) CallBarState.Connected else CallBarState.Muted
-    return CallBar(CallPlace.Room(view.room, view.server), time = null, state, micLocked = dockOf(view.dock, OutputKind.Speaker).micPress == null)
+    val state = if (view.phase == CallPhase.Rejoining) CallBarState.Rejoining else if (dock.mic == Mic.On) CallBarState.Connected else CallBarState.Muted
+    return CallBar(CallPlace.Room(view.room, view.server), time = null, state, micLocked = dock.micPress == null)
 }
 
 /** Whether the system's call shows muted: any microphone but On, and a deafened person. */

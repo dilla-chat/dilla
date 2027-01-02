@@ -53,7 +53,7 @@ class VoiceCasesTest {
         for (row in rows("bar")) {
             val end = (row["end"] as String?)?.let { if (it == "Lost") VoiceEnd.Lost else VoiceEnd.Over }
             val view = RoomView("7", "Lounge", "Midgard Crew", CallPhase.valueOf(row["phase"] as String), true, emptyList(), null, DockView(micView(row["mic"])), null, end, false)
-            assertEquals("$row", row["bar"], callBarOf(view)?.state?.name?.lowercase())
+            assertEquals("$row", row["bar"], callBarOf(view, dockOf(view.dock, OutputKind.Speaker))?.state?.name?.lowercase())
         }
     }
 

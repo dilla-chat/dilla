@@ -104,6 +104,18 @@ class CallDesk {
         }
     }
 
+    /**
+     * The dock a page draws where the room has [shown]: as the presses leave it while one is unanswered, the room's once all are answered
+     * (voice.json, press). A pressed deafen reads muted, as the room will have it; what the room says is not the person's to switch stays.
+     */
+    fun drawn(shown: DockState): DockState {
+        val press = pressed.takeUnless { answered >= presses } ?: return shown
+        return shown.copy(
+            mic = if (shown.micPress == null) shown.mic else if (press.deafened) Mic.Muted else press.mic,
+            deafened = if (shown.headsetPress == null) shown.deafened else press.deafened,
+        )
+    }
+
     /** The microphone's button, on the dock or a bar, from the dock as [shown]. */
     fun microphone(call: CallControls, shown: DockState) {
         if (shown.micPress == null) return
@@ -152,7 +164,12 @@ internal fun CallDesk.onBar(action: CallBarAction, call: PhoneCall, nav: Navigat
     val view = last ?: return
     when (action) {
         CallBarAction.Open -> nav.go(Page.VoiceRoom(view.channelId))
-        CallBarAction.Mute, CallBarAction.Unmute -> microphone(call, dock(view.dock))
+        CallBarAction.Mute, CallBarAction.Unmute -> {
+            // The button pressed says what the bar drew.
+            val room = dock(view.dock)
+            val muted = action == CallBarAction.Unmute
+            microphone(call, if (room.micPress == null) room else room.copy(mic = if (muted) Mic.Muted else Mic.On, deafened = muted && room.deafened))
+        }
         CallBarAction.Leave -> leave(call)
     }
 }

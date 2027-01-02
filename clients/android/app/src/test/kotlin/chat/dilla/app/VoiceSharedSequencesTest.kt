@@ -60,11 +60,14 @@ class VoiceSharedSequencesTest {
                     call.unanswered.toList().also { call.unanswered.clear() }.forEach { it() }
                 } else {
                     val before = call.sent.size
-                    if (step["press"] == "microphone") desk.microphone(call, dock!!) else desk.headset(call, dock!!)
+                    // As the pages do: the button pressed is the one drawn.
+                    val pressed = desk.drawn(dock!!)
+                    if (step["press"] == "microphone") desk.microphone(call, pressed) else desk.headset(call, pressed)
                     assertEquals(where, listOfNotNull(step["sends"]), call.sent.drop(before))
-                    val shows = step["shows"] as Map<*, *>
-                    assertEquals(where, MicView.valueOf(shows["mic"] as String) to shows["deafened"], MicView.valueOf(desk.last!!.dock.mic.name) to desk.last!!.dock.deafened)
                 }
+                val shows = step["shows"] as Map<*, *>
+                val now = desk.drawn(dock!!)
+                assertEquals(where, shows["mic"] to shows["deafened"], now.mic.name to now.deafened)
             }
         }
     }
