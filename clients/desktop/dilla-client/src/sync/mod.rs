@@ -5607,16 +5607,6 @@ pub mod faults {
         ) {
             sent.await?;
         }
-        let answer = match how {
-            Lost::Answer => Err(super::ApiError::local(0, "E_NETWORK", "")),
-            Lost::RefusedForEpoch => Err(super::ApiError {
-                extra: vec![super::Value::Text("epoch".into())],
-                ..super::ApiError::local(422, "E_COMMIT_INVALID", "")
-            }),
-            Lost::RefusedAsConflict => Err(super::ApiError::local(409, "E_COMMIT_CONFLICT", "")),
-            Lost::LandedThenResent => resend().await,
-            Lost::Unsent | Lost::Closed => Err(super::ApiError::local(0, "E_UNANSWERED", "")),
-        };
         {
             let mut plans = plans();
             if let Some(plan) = plans.as_mut().and_then(|m| m.get_mut(group)) {
@@ -5630,10 +5620,16 @@ pub mod faults {
             }
         }
         changed();
-        if matches!(how, Lost::Unsent | Lost::Closed) {
-            return std::future::pending().await;
+        match how {
+            Lost::Answer => Err(super::ApiError::local(0, "E_NETWORK", "")),
+            Lost::RefusedForEpoch => Err(super::ApiError {
+                extra: vec![super::Value::Text("epoch".into())],
+                ..super::ApiError::local(422, "E_COMMIT_INVALID", "")
+            }),
+            Lost::RefusedAsConflict => Err(super::ApiError::local(409, "E_COMMIT_CONFLICT", "")),
+            Lost::LandedThenResent => resend().await,
+            Lost::Unsent | Lost::Closed => std::future::pending().await,
         }
-        answer
     }
 
     /// Groups whose next settle after a refused commit stages a commit of its own once its read reached the end, as a
