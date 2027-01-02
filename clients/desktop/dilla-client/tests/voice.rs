@@ -1751,8 +1751,30 @@ async fn a_waiting_line_reaches_no_later_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_remove_commit_refused_for_its_epoch_is_made_again() {
-    use dilla_client::sync::faults::{Lost, commit_lost, lose_commit};
-    let w = world("voice-commit-epoch").await;
+    remove_commit_refused_once(
+        dilla_client::sync::faults::Lost::RefusedForEpoch,
+        "voice-commit-epoch",
+    )
+    .await;
+}
+
+/// The same for a commit that lost its epoch to another one (409 `E_COMMIT_CONFLICT`): the refused commit is dropped
+/// before it is built again, or a call group, whose log's end settles no staged commit, refuses the rebuild
+/// (`E_CORE_STATE`) and the call keeps showing the leaver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_remove_commit_that_lost_its_epoch_is_made_again() {
+    remove_commit_refused_once(
+        dilla_client::sync::faults::Lost::RefusedAsConflict,
+        "voice-commit-conflict",
+    )
+    .await;
+}
+
+/// Alice leaves the call; bob's first commit of her Remove is answered `how`; bob's roster drops her all the same.
+async fn remove_commit_refused_once(how: dilla_client::sync::faults::Lost, tag: &'static str) {
+    use dilla_client::sync::faults::{commit_lost, lose_commit};
+    let w = world(tag).await;
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     enter(&a, w.voice).await;
     enter(&b, w.voice).await;
@@ -1764,7 +1786,7 @@ async fn a_remove_commit_refused_for_its_epoch_is_made_again() {
         .call
         .group_id
         .expect("bob's call group");
-    lose_commit(group, Lost::RefusedForEpoch);
+    lose_commit(group, how);
     a.voice().leave().await.unwrap().expect("alice leaves");
     assert!(
         commit_lost(group, WAIT).await,

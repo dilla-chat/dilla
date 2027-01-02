@@ -4195,3 +4195,38 @@ async fn feeds_that_hang_leave_room_for_the_person() {
     assert_eq!(sink.feeds.asked().len(), super::requests::MAX_IN_FLIGHT / 2);
     engine.stop();
 }
+
+/// A refused commit is built again only for its timing, each cause within its bound: another commit that won the epoch
+/// (409, spread out, [`super::COMMIT_RETRY_MAX`] tries) and a 422 for the epoch or a later proposal (once). A 422 of any
+/// other rule judges the commit itself, and so does any other refusal.
+#[test]
+fn only_a_refusal_for_its_timing_builds_a_commit_again() {
+    use super::{COMMIT_RETRY_MAX, Rebuild, rebuild_after};
+    let rule = |r: &str| ApiError {
+        extra: vec![Value::Text(r.into())],
+        ..ApiError::local(422, "E_COMMIT_INVALID", "")
+    };
+    let conflict = rebuild_after(&ApiError::local(409, "E_COMMIT_CONFLICT", ""));
+    assert_eq!(
+        conflict,
+        Some(Rebuild {
+            tries: COMMIT_RETRY_MAX,
+            jitter: true
+        })
+    );
+    let once = Some(Rebuild {
+        tries: 1,
+        jitter: false,
+    });
+    assert_eq!(rebuild_after(&rule("epoch")), once);
+    assert_eq!(rebuild_after(&rule("outstanding_proposals")), once);
+    for other in [
+        rule("structural"),
+        ApiError::local(422, "E_COMMIT_INVALID", ""),
+        ApiError::local(403, "E_LEAF_NOT_CURRENT", ""),
+        ApiError::local(409, "E_REMOVE_PENDING", ""),
+        ApiError::local(0, "E_NETWORK", ""),
+    ] {
+        assert_eq!(rebuild_after(&other), None, "{}", other.code);
+    }
+}

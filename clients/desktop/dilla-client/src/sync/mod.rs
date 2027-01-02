@@ -2612,50 +2612,34 @@ impl Engine {
                             .and_then(commit_timing_rule)
                             .map_or(String::new(), |r| format!(" rule {r}"))
                     );
+                    // A refusal that answers a commit's timing (another commit won the epoch, or a proposal came after
+                    // it was built): the commit did not land, and is built again on the group as it is now.
+                    let rebuild = e.api().and_then(rebuild_after);
                     // Only a commit this attempt built (a pending call-rotation commit is left alone). It may have landed,
                     // and one with a path can be read by this device only while it is staged: so the log is read first,
                     // and its end drops the commit ([`Self::settle_commit`]), now or, if it cannot be read now, later.
-                    // Only a device that is out reads no log; its commit was refused.
-                    // A commit refused for its timing did not land either (the instance refuses it before it stores
-                    // anything): it is dropped before the log is read, or a call's group, whose commits the log's end
-                    // does not settle, would keep it staged and refuse the next build (`E_CORE_STATE`).
+                    // Only a device that is out reads no log; its commit was refused. One refused for its timing did not
+                    // land either (the instance refuses before it stores anything): it is dropped before the log is
+                    // read, or a call's group, whose commits the log's end does not settle, would keep it staged and
+                    // refuse the rebuild (`E_CORE_STATE`).
                     if built {
                         if e.api().is_some_and(|a| a.is(403, "E_LEAF_NOT_CURRENT"))
                             || self.membership_lost(g, &e).await
                         {
                             let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                         } else {
-                            if e.api().and_then(commit_timing_rule).is_some() {
+                            if rebuild.is_some() {
                                 let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                             }
                             self.clone().catch_up_now(g, Source::Commit).await;
                         }
                     }
-                    if let Some(a) = e.api() {
-                        if a.is(409, "E_COMMIT_CONFLICT") {
-                            if self.row(g).await.is_some_and(|r| r.proposals_pending > 0) {
-                                if attempt < COMMIT_RETRY_MAX {
-                                    let wait =
-                                        Duration::from_millis(random_below(COMMIT_JITTER_MS));
-                                    self.arm(wait, move |this| async move {
-                                        this.request_commit(g, attempt + 1)
-                                    });
-                                } else {
-                                    self.st().quiet.insert(g);
-                                }
-                            }
-                        } else if a.status == 422 {
-                            // A refusal for its timing (the epoch moved, or a proposal came after it was built) is
-                            // built once more on the group just read, by this device the instance asked: the next
-                            // election waits for the watchdog's interval, and a call shows a leaver until then. Any
-                            // other clause judges the commit itself, and would only be refused again.
-                            let pending =
-                                self.row(g).await.is_some_and(|r| r.proposals_pending > 0);
-                            if attempt == 0 && commit_timing_rule(a).is_some() && pending {
-                                self.request_commit(g, attempt + 1);
-                            } else {
-                                self.st().quiet.insert(g);
-                            }
+                    if let Some(rebuild) = rebuild {
+                        self.commit_again(g, attempt, rebuild).await;
+                    } else if let Some(a) = e.api() {
+                        // Any other 422 judges the commit itself, and would only be refused again.
+                        if a.status == 422 {
+                            self.st().quiet.insert(g);
                         } else if (a.is(403, "E_LEAF_NOT_CURRENT")
                             || self.membership_lost(g, &e).await)
                             && !self.st().resync_spent(&g)
@@ -2670,6 +2654,25 @@ impl Engine {
                 }
             }
         })
+    }
+
+    /// The commit of `g` that [`rebuild_after`] says to build again, after `attempt`: while proposals are still pending
+    /// (read just now), by this device, which the instance asked (its next election waits for the watchdog's interval,
+    /// and a call shows a leaver until then). Past the cause's bound the group goes quiet until the instance asks again.
+    async fn commit_again(self: &Arc<Self>, g: Gid, attempt: u32, rebuild: Rebuild) {
+        if !self.row(g).await.is_some_and(|r| r.proposals_pending > 0) {
+            return;
+        }
+        if attempt >= rebuild.tries {
+            self.st().quiet.insert(g);
+        } else if rebuild.jitter {
+            let wait = Duration::from_millis(random_below(COMMIT_JITTER_MS));
+            self.arm(wait, move |this| async move {
+                this.request_commit(g, attempt + 1)
+            });
+        } else {
+            self.request_commit(g, attempt + 1);
+        }
     }
 
     /// `g`'s log was read to its end on its lane, where its commits are made too: a commit of this device that is still
@@ -5083,6 +5086,30 @@ fn commit_timing_rule(a: &ApiError) -> Option<&'static str> {
     }
 }
 
+/// How a refused commit is built again ([`Engine::commit_again`]): how many attempts in all, and whether after a random
+/// wait (commits that race each other spread out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rebuild {
+    tries: u32,
+    jitter: bool,
+}
+
+/// Whether a refused commit is dropped and built again on the group as it is now, and how: another commit won the epoch
+/// (409 `E_COMMIT_CONFLICT`, up to [`COMMIT_RETRY_MAX`] times, spread out), or a 422 for its timing alone
+/// ([`commit_timing_rule`], once).
+fn rebuild_after(a: &ApiError) -> Option<Rebuild> {
+    if a.is(409, "E_COMMIT_CONFLICT") {
+        return Some(Rebuild {
+            tries: COMMIT_RETRY_MAX,
+            jitter: true,
+        });
+    }
+    commit_timing_rule(a).map(|_| Rebuild {
+        tries: 1,
+        jitter: false,
+    })
+}
+
 /// What stands only in a kept list is refused as if the instance could not be reached.
 fn lists_not_read() -> ApiError {
     ApiError::local(0, "E_NETWORK", "the lists were not read since the start")
@@ -5395,6 +5422,9 @@ pub mod faults {
         /// It does not leave the device, and the instance's answer is a refusal for its epoch (`422 E_COMMIT_INVALID`,
         /// rule `"epoch"`), as when another commit took the epoch first.
         RefusedForEpoch,
+        /// It does not leave the device, and the instance's answer is that another commit won the epoch (`409
+        /// E_COMMIT_CONFLICT`).
+        RefusedAsConflict,
     }
 
     static LOST: Mutex<Option<HashMap<[u8; 16], Lost>>> = Mutex::new(None);
@@ -5430,7 +5460,10 @@ pub mod faults {
         let Some(how) = lost(group) else {
             return sent.await;
         };
-        if !matches!(how, Lost::Unsent | Lost::RefusedForEpoch) {
+        if !matches!(
+            how,
+            Lost::Unsent | Lost::RefusedForEpoch | Lost::RefusedAsConflict
+        ) {
             sent.await?;
         }
         if let Some(m) = LOST
@@ -5447,6 +5480,7 @@ pub mod faults {
                 extra: vec![super::Value::Text("epoch".into())],
                 ..super::ApiError::local(422, "E_COMMIT_INVALID", "")
             }),
+            Lost::RefusedAsConflict => Err(super::ApiError::local(409, "E_COMMIT_CONFLICT", "")),
             Lost::Unsent | Lost::Closed => std::future::pending().await,
         }
     }
