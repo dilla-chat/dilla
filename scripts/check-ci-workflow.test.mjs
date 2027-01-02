@@ -2654,7 +2654,7 @@ const UNFOLLOWED = {
   // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
   'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
   // The engine build's two helpers, run by their test through bash on workspaces and folders it writes (no package imported).
-  'scripts/phone-engine-build.test.mjs': { calls: 6, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh', 'scripts/lib/pinned-libwebrtc.sh'] },
+  'scripts/phone-engine-build.test.mjs': { calls: 7, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh', 'scripts/lib/pinned-libwebrtc.sh'] },
 };
 
 /**
