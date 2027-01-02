@@ -840,6 +840,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   /// Starts wait here until it opens, and are then refused where `refusesStarts`.
   var startsWait: Gate?
   var refusesStarts = false
+  /// Mutes wait here, the request not yet answered, until it opens.
+  var mutesWait: Gate?
 
   func request(_ action: CallAction) async throws {
     requests.append(action)
@@ -847,6 +849,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
       await startsWait.wait()
       if refusesStarts { throw CocoaError(.featureUnsupported) }
     }
+    if case .mute = action, let mutesWait { await mutesWait.wait() }
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
     if refusesMutes, case .mute = action { throw CocoaError(.featureUnsupported) }

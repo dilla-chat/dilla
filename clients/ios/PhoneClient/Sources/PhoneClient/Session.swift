@@ -804,6 +804,9 @@ extension Session {
         || shown.micPress == nil && shown.headsetPress == nil
       {
         self.pressed = nil
+      } else if let pressed {
+        // Not taken yet: the room draws what the press asked, so a second tap sees it.
+        (room.state.dock.mic, room.state.dock.deafened) = (pressed.dock.mic, pressed.dock.deafened)
       }
     } else {
       pressed = nil
@@ -826,10 +829,11 @@ extension Session {
     }
   }
 
-  /// A press of the dock's, kept until the room shows it: its number.
-  private func pressing(_ dock: DockState) -> Int {
+  /// A press of the dock's, kept until the room shows it, and drawn at once: its number.
+  private func pressing(_ dock: DockState, on page: Page<RoomState, RoomAction>) -> Int {
     presses += 1
     pressed = (dock, presses, false)
+    (page.state.dock.mic, page.state.dock.deafened) = (dock.mic, dock.deafened)
     return presses
   }
 
@@ -845,7 +849,7 @@ extension Session {
       guard page.state.end == nil, page.state.dock.micPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let muted = dock.micPress
       else { return }
       (dock.mic, dock.deafened) = (muted ? .muted : .on, muted && dock.deafened)
-      let press = pressing(dock)
+      let press = pressing(dock, on: page)
       Task {
         await phoneCall?.setMuted(muted)
         answered(press)
@@ -854,7 +858,7 @@ extension Session {
       guard page.state.end == nil, page.state.dock.headsetPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let on = dock.headsetPress
       else { return }
       dock.deafened = on
-      let press = pressing(dock)
+      let press = pressing(dock, on: page)
       phoneCall?.setDeafened(on)
       answered(press)
     case .leave: leaveCall()

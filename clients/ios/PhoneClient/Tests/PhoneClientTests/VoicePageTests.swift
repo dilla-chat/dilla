@@ -242,8 +242,8 @@ extension SessionTests {
     let session = v.session
     #expect(session.home.state.callBar?.state == .connected, "Home's call bar")
     session.room?.send(.mic)
-    try await until("muted") { session.room?.state.dock.mic == .muted }
-    #expect(session.home.state.callBar?.state == .muted)
+    try await until("muted") { session.room?.state.dock.mic == .muted && v.engine.dock?.mic == .muted }
+    try await until("Home's bar muted") { session.home.state.callBar?.state == .muted }
     session.room?.send(.magicTap)
     try await until("Magic Tap unmutes") { session.room?.state.dock.mic == .on }
     session.room?.send(.deafen)
@@ -262,7 +262,9 @@ extension SessionTests {
     session.room?.send(.deafen)
     try await until("deafened, the microphone shown muted") { session.room?.state.dock.deafened == true && session.room?.state.dock.mic == .muted }
     session.room?.send(.mic)
-    try await until("heard again") { session.room?.state.dock.deafened == false && session.room?.state.dock.mic == .on }
+    try await until("heard again") {
+      session.room?.state.dock.deafened == false && session.room?.state.dock.mic == .on && v.engine.dock?.deafened == false && v.engine.dock?.mic == .on
+    }
     #expect(v.system.requests.contains { if case .mute(_, false) = $0 { true } else { false } }, "the lock screen shows the unmute")
   }
 
@@ -296,6 +298,23 @@ extension SessionTests {
     try await until("a view after it") { session.room?.state.people.contains { $0.speaking } == true }
     session.room?.send(.mic)
     try await until("unmuted, as the room's Unmute says") { v.engine.dock?.mic == .on }
+  }
+
+  /// A press is drawn at once, and stays drawn over the views that come before the call has taken it: a second tap sees what the
+  /// first asked for, not the switch as it was (the re-review's M-a).
+  @Test func aPressIsDrawnUntilTheCallTakesIt() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    v.system.startsWait = nil
+    let gate = Gate()
+    v.system.mutesWait = gate
+    session.room?.send(.mic)
+    #expect(session.room?.state.dock.mic == .muted, "drawn at once")
+    v.engine.miraSpeaks(true)
+    try await until("a view while the press waits") { session.room?.state.people.contains { $0.speaking } == true }
+    #expect(session.room?.state.dock.mic == .muted, "still drawn over the engine's view")
+    gate.open()
+    try await until("the engine's mute") { v.engine.dock?.mic == .muted && session.room?.state.dock.mic == .muted }
   }
 
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.
