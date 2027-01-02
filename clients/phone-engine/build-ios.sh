@@ -46,13 +46,17 @@ wanted=${PHONE_ENGINE_FEATURES-voice}
 check_walk=()
 [ "${PHONE_ENGINE_WALK:-}" != 1 ] || check_walk=(--walk)
 webrtc_root=${PHONE_ENGINE_LIBWEBRTC:-$CARGO_TARGET_DIR/libwebrtc}
+# Whether the build has voice: by what the features resolve to (webrtc-sys in the tree), not by their names, as factory-probe alone
+# turns voice on. It decides the libwebrtc and the app's link alike; the same for both targets.
+tree=$(cargo tree --manifest-path "$here/Cargo.toml" --locked -p phone-engine -e normal --features "$wanted" --target "${targets[0]}" \
+  --prefix none -f '{p}') || { echo "build-ios.sh: cargo tree failed" >&2; exit 2; }
+with_voice=0
+if grep -q '^webrtc-sys ' <<<"$tree"; then with_voice=1; fi
 # The reviewed libwebrtc of a target, with voice; without it, one that names nothing, which webrtc-sys never reads (no voice,
 # no webrtc-sys in the build).
 webrtc_of() {
-  local tree name
-  tree=$(cargo tree --manifest-path "$here/Cargo.toml" --locked -p phone-engine -e normal --features "$wanted" --target "$1" \
-    --prefix none -f '{p}') || return 1
-  grep -q '^webrtc-sys ' <<<"$tree" || { echo /nonexistent-no-voice; return 0; }
+  local name
+  [ "$with_voice" = 1 ] || { echo /nonexistent-no-voice; return 0; }
   case "$1" in
     aarch64-apple-ios) name=ios-device-arm64-release ;;
     aarch64-apple-ios-sim) name=ios-simulator-arm64-release ;;
@@ -109,16 +113,14 @@ cp "$gen/PhoneEngine.swift" "$package/Sources/PhoneEngine/"
 # media need libc++, iconv and these frameworks (rustc's --print native-static-libs of the voice build, 2027-01-01; the
 # system's own libraries, clang's runtime and the Swift side's frameworks come by themselves).
 links=""
-case ",$wanted," in
-  *,voice,*)
+if [ "$with_voice" = 1 ]; then
     links='.linkedLibrary("c++"), .linkedLibrary("iconv")'
     for framework in AVFAudio AVFoundation AudioToolbox CloudKit CoreAudio CoreData CoreFoundation CoreGraphics CoreImage \
       CoreLocation CoreMedia CoreText CoreVideo Foundation GLKit Metal MetalKit Network OpenGLES QuartzCore Security UIKit \
       UserNotifications VideoToolbox; do
       links="$links, .linkedFramework(\"$framework\")"
     done
-    ;;
-esac
+fi
 cat >"$package/Package.swift" <<P
 // swift-tools-version:6.0
 // Written by clients/phone-engine/build-ios.sh: not edited by hand.

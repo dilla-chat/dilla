@@ -250,14 +250,23 @@ test('a failed fetch, or one that unpacks elsewhere, builds nothing on an unchec
   }
 });
 
+test('build-ios.sh decides voice once, by the tree, for libwebrtc and the app\'s link alike', () => {
+  const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
+  // factory-probe alone turns voice on: a test of the feature list's words would give its link none of libwebrtc's needs.
+  assert.doesNotMatch(script, /,voice,/, 'no decision by the words of PHONE_ENGINE_FEATURES');
+  assert.equal(script.match(/grep -q '\^webrtc-sys ' <<<"\$tree"/g)?.length, 1, 'one test, by cargo tree');
+  assert.match(script, /if \[ "\$with_voice" = 1 \]; then\n    links='\.linkedLibrary\("c\+\+"\)/, 'the link by it');
+  assert.match(script, /\[ "\$with_voice" = 1 \] \|\| \{ echo \/nonexistent-no-voice; return 0; \}/, 'libwebrtc by it');
+});
+
 test('build-ios.sh links the pinned libwebrtc for every target with voice, and never lets webrtc-sys fetch its own', () => {
   const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
   assert.doesNotMatch(script, /\$\{webrtc:\+/, 'no build goes on without LK_CUSTOM_WEBRTC');
   assert.equal(script.match(/env IPHONEOS_DEPLOYMENT_TARGET=18\.0 LK_CUSTOM_WEBRTC="\$webrtc" nice -n 19 cargo/g)?.length, 2, 'both compiles');
   assert.match(script, /pinned-libwebrtc\.sh" "\$1" "\$webrtc_root" "\$name"$/m, 'through the helper');
   // Voice by what the features resolve to, not by their names: any feature that turns voice on links libwebrtc.
-  assert.match(script, /webrtc_of\(\) \{\n[^}]*cargo tree [^]*?grep -q '\^webrtc-sys '[^]*?nonexistent-no-voice/);
-  assert.doesNotMatch(script, /webrtc_of\(\) \{\n[^}]*\*,voice,\*/);
+  assert.match(script, /cargo tree [^]*?grep -q '\^webrtc-sys '[^]*?webrtc_of\(\) \{\n[^}]*nonexistent-no-voice/);
+  assert.doesNotMatch(script, /\*,voice,\*/);
   assert.match(script, /webrtc_root=\$\{PHONE_ENGINE_LIBWEBRTC:-\$CARGO_TARGET_DIR\/libwebrtc\}/);
 });
 
