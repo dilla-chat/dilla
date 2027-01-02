@@ -742,6 +742,63 @@ import Testing
     memory.remember("SWE")
     #expect(memory.route == .callKit)
   }
+
+  /// Whether a storefront was ever known: not before the first, nor after one StoreKit could not name (the re-review's M6).
+  @Test func aStorefrontIsKnownOnceOneIsNamed() {
+    let memory = StorefrontRoute(RememberedInMemory())
+    #expect(!memory.known)
+    memory.remember(nil)
+    #expect(!memory.known, "none named")
+    memory.remember("SWE")
+    #expect(memory.known)
+  }
+
+  /// The first call waits for the storefront before it picks CallKit (M6): a first answer of China's, while it waits, makes the call
+  /// the app's alone; nothing of CallKit is asked before.
+  @Test func theFirstCallWaitsForTheStorefront() async throws {
+    let w = World()
+    let gate = Gate()
+    w.calls.routeReady = { await gate.wait() }
+    let joining = Task { await w.calls.join(channelId: String(repeating: "c", count: 32)) }
+    try await turnsUntil("waiting for the storefront") { gate.waiters == 1 }
+    #expect(w.system.requests.isEmpty && !w.calls.isLive, "nothing asked of CallKit, no call yet")
+    w.calls.use(.inApp)
+    gate.open()
+    await joining.value
+    await w.settled()
+    #expect(w.system.requests.isEmpty, "no CXStartCallAction")
+    #expect(w.calls.isLive && w.calls.route == .inApp, "the app's own call")
+    await w.calls.leave()
+    await w.settled()
+  }
+
+  /// The wait for the first storefront (M6): none with a storefront known, until the first answer, and never longer than its bound.
+  @Test func theStorefrontsFirstAnswerIsWaitedForAWhileOnly() async throws {
+    var known = false
+    let bound = Gate()
+    let first = FirstAnswer(known: { known }, later: { _ in await bound.wait() })
+    known = true
+    await first.wait()
+    known = false
+    let answered = Task { await first.wait() }
+    try await turnsUntil("the wait under way") { bound.waiters == 1 }
+    first.answered()
+    await answered.value
+    await first.wait()
+
+    let never = FirstAnswer(known: { false }, later: { _ in await bound.wait() })
+    let waiting = Task { await never.wait() }
+    bound.open()
+    await waiting.value
+  }
+}
+
+extension CallTests {
+  /// Lets the main actor's tasks run until the condition holds, without a sleep; fails by the end of a generous number of turns.
+  func turnsUntil(_ what: String, _ condition: () -> Bool) async throws {
+    for _ in 0..<10_000 where !condition() { await Task.yield() }
+    #expect(condition(), "never: \(what)")
+  }
 }
 
 extension CallTests.World {

@@ -110,16 +110,56 @@ public enum CallRoute: Equatable, Sendable {
 /// a storefront that is not known.
 public struct StorefrontRoute {
   private static let key = "voice.storefrontHasNoCallKit"
+  private static let knownKey = "voice.storefrontKnown"
   private let remembered: any Remembers
 
   public init(_ remembered: any Remembers) { self.remembered = remembered }
 
   public var route: CallRoute { remembered.bool(forKey: Self.key) ? .inApp : .callKit }
+  /// Whether StoreKit ever named a storefront: before that, `route` is CallKit's only for want of one.
+  public var known: Bool { remembered.bool(forKey: Self.knownKey) }
 
   /// A storefront's country, as StoreKit gives it; nil (none known, offline) changes nothing.
   public func remember(_ storefront: String?) {
     guard let storefront else { return }
     remembered.set(CallRoute(storefront: storefront) == .inApp, forKey: Self.key)
+    remembered.set(true, forKey: Self.knownKey)
+  }
+}
+
+/// The wait for the storefront's first answer, before the first call picks its route: none while one is known, and no longer
+/// than `bound` seconds (StoreKit offline answers late or never), after which the call goes by what is remembered.
+@MainActor public final class FirstAnswer {
+  public static let bound = 2.0
+  private let known: @MainActor () -> Bool
+  private let later: @MainActor (Double) async -> Void
+  private var isAnswered = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  public init(known: @escaping @MainActor () -> Bool, later: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+    (self.known, self.later) = (known, later)
+  }
+
+  /// StoreKit answered, with a storefront or none: every wait ends.
+  public func answered() {
+    isAnswered = true
+    release()
+  }
+
+  public func wait() async {
+    guard !isAnswered, !known() else { return }
+    let bound = Task { [weak self, later] in
+      await later(Self.bound)
+      self?.release()
+    }
+    await withCheckedContinuation { waiting.append($0) }
+    bound.cancel()
+  }
+
+  private func release() {
+    let ready = waiting
+    waiting = []
+    ready.forEach { $0.resume() }
   }
 }
 
@@ -331,6 +371,9 @@ extension CallKitController: PhoneCall {}
   /// Whether a call lives: starting, joined, or held.
   public var isLive: Bool { call != nil }
 
+  /// Waited for before a call picks its route: the first storefront's answer, for a while (FirstAnswer). Nothing by default.
+  public var routeReady: @MainActor () async -> Void = {}
+
   /// How calls are made from the next one on (the storefront changed): a call that lives ends as it began.
   public func use(_ route: CallRoute) {
     guard call == nil else { nextRoute = route; return }
@@ -386,6 +429,8 @@ extension CallKitController: PhoneCall {}
     }
     pressed = channelId
     let micAllowed = await microphone()
+    // The route the call goes by, CallKit's or the app's, as the storefront says once it is known (M6).
+    await routeReady()
     let channelId = pressed ?? channelId
     pressed = nil
     guard call == nil else { return }

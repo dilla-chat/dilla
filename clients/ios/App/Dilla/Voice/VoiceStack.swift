@@ -12,18 +12,23 @@ import UIKit
   private let system: CallKitSystem
   private let events: AudioSessionEvents
   private let storefront: StorefrontRoute
+  private let firstStorefront: FirstAnswer
   private var watching: Task<Void, Never>?
   private let routes = SystemAudioRoutes()
 
   init(session: Session, remembered: any Remembers = UserDefaults.standard) {
     let line = VoiceLine { [weak session] in session?.voice }
-    storefront = StorefrontRoute(remembered)
+    let storefront = StorefrontRoute(remembered)
+    self.storefront = storefront
+    firstStorefront = FirstAnswer(known: { storefront.known })
     audio = AudioSessionController(port: SystemAudioSession())
     system = CallKitSystem()
     calls = CallKitController(
       route: storefront.route, system: system, audio: audio, line: line, life: session,
       microphone: { await AVAudioApplication.requestRecordPermission() })
     system.controller = calls
+    // The first call, before any storefront was known, waits a while for StoreKit's: a first call from China's never reaches CallKit.
+    calls.routeReady = { [firstStorefront] in await firstStorefront.wait() }
     // Calls go without CallKit from now on (at once, or at the end of the call that lives): its provider goes.
     calls.routeTaken = { [system] route in if route == .inApp { system.invalidate() } }
     audio.proximity = { UIDevice.current.isProximityMonitoringEnabled = $0 }
@@ -47,6 +52,7 @@ import UIKit
   private func storefrontChanged(_ country: String?) {
     storefront.remember(country)
     calls.use(storefront.route)
+    firstStorefront.answered()
   }
 
   /// A call's note in the app's one log: its code alone.
