@@ -609,6 +609,9 @@ async fn a_catch_up_a_send_gave_up_on_still_reads_to_the_end() {
         |s| bodies_from(s, channel, pa.user_id) == ["missed"],
     )
     .await;
+    // The message shows from the apply hook, before the catch-up steps the cursor and counts itself read: its job ends
+    // first.
+    lane_settled(&b, group, "the catch-up ends").await;
     assert!(
         read_faults::catch_ups_read(pb.device_id, group) > read,
         "read to its end"
@@ -641,12 +644,13 @@ async fn the_catch_ups_of_sends_that_gave_up_are_merged() {
     lane_settled(&b, group, "the join's jobs end").await;
     let read = read_faults::catch_ups_read(pb.device_id, group);
     let mut hold = read_faults::hold_catch_up(pb.device_id);
-    for _ in 0..5 {
-        let answered =
-            read_faults::catch_up_for_a_send(&b, group, Duration::from_millis(100)).await;
-        assert!(!answered, "each send stops waiting");
-    }
+    let ask = || read_faults::catch_up_for_a_send(&b, group, Duration::from_millis(100));
+    assert!(!ask().await, "the first send stops waiting");
+    // The first catch-up runs (held) before the others ask: asked while it still waited to start, they would share it.
     hold.engaged().await;
+    for _ in 0..4 {
+        assert!(!ask().await, "each send stops waiting");
+    }
     drop(hold);
     lane_settled(&b, group, "the catch-ups end").await;
     assert_eq!(
