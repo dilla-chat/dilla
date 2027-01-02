@@ -8,6 +8,7 @@ members = [
     "clients/desktop/dilla-client",
     "clients/desktop/dilla-emoji",
     "clients/desktop/dilla-media",
+    "clients/desktop/dilla-call-session",
     "clients/desktop/dilla-desktop-ui",
     "clients/desktop/dilla-desktop",
     "clients/desktop/parity",

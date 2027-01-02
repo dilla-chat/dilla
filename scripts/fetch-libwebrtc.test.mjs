@@ -12,6 +12,16 @@ const source = readFileSync(script, 'utf8');
 const dir = mkdtempSync(join(tmpdir(), 'dilla-libwebrtc-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
+const TARGETS = {
+  'x86_64-unknown-linux-gnu': 'linux-x64-release',
+  'aarch64-apple-darwin': 'mac-arm64-release',
+  'x86_64-pc-windows-msvc': 'win-x64-release',
+  'aarch64-linux-android': 'android-arm64-release',
+  'x86_64-linux-android': 'android-x64-release',
+  'aarch64-apple-ios': 'ios-device-arm64-release',
+  'aarch64-apple-ios-sim': 'ios-simulator-arm64-release',
+};
+
 const run = (...args) => spawnSync('bash', [script, ...args], { encoding: 'utf8' });
 
 test('a target with no pin is refused before any download', () => {
@@ -23,11 +33,22 @@ test('a target with no pin is refused before any download', () => {
 test('a changed archive is refused before it is unpacked', () => {
   const archive = join(dir, 'wrong.zip');
   writeFileSync(archive, 'not the reviewed archive');
-  for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
+  for (const target of Object.keys(TARGETS)) {
     const result = run(target, join(dir, 'out'), '--archive', archive);
     assert.equal(result.status, 1, target);
     assert.match(result.stderr, /SHA-256 mismatch/, target);
   }
+});
+
+test('--pin names the digest and tag a target is held to, and fetches nothing', () => {
+  for (const [target, triple] of Object.entries(TARGETS)) {
+    const pin = new RegExp(`^    triple=${triple}\n    sha256=([0-9a-f]{64})$`, 'm').exec(source)[1];
+    const result = run('--pin', target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `archive ${pin} webrtc-a545de4\n`, target);
+  }
+  assert.equal(run('--pin', 'riscv64gc-unknown-linux-gnu').status, 1);
+  assert.equal(run('--pin').status, 1);
 });
 
 test('bad usage is refused', () => {
@@ -35,10 +56,16 @@ test('bad usage is refused', () => {
   assert.equal(run('x86_64-unknown-linux-gnu', dir, '--other', 'x').status, 1);
 });
 
-test('each of the three release targets has its own 64-hex pin', () => {
+test('every release target names its own archive', () => {
+  for (const [target, triple] of Object.entries(TARGETS)) {
+    assert.match(source, new RegExp(`^  ${target}\\)\n    triple=${triple}\n    sha256=[0-9a-f]{64}\n`, 'm'), target);
+  }
+});
+
+test('each release target has its own 64-hex pin', () => {
   const pins = [...source.matchAll(/^\s+sha256=([0-9a-f]+)$/gm)].map((m) => m[1]);
-  assert.equal(pins.length, 3);
-  assert.equal(new Set(pins).size, 3);
+  assert.equal(pins.length, Object.keys(TARGETS).length);
+  assert.equal(new Set(pins).size, pins.length);
   for (const pin of pins) assert.match(pin, /^[0-9a-f]{64}$/);
 });
 

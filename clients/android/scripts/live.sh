@@ -7,11 +7,16 @@
 #      message to the peer, the peer's answer arriving on the open page, the DM. Meanwhile it has the peer write in both once the phone is
 #      added (a device added later holds nothing from before it), and answer once the phone's message is there;
 #   4. ends the app and runs Walk#afterARestartHomeComesWithoutASignIn: Home without a sign-in, the message still there;
-#   5. checks that the peer still has the phone's message, then stops the host and the app and takes away the file and the port.
+#   5. ends the app and runs Walk#aVoiceCallFromHomeAndBack: Home's voice channel with the peer in it, its door, Join, the peer heard to speak,
+#      mute and unmute on the dock and from the call's notification, the call bar, Leave; the notification and Telecom's call are gone after;
+#   6. checks that the peer still has the phone's message, then stops the host and the app and takes away the file and the port.
 # The account is a throwaway one; its secrets are printed nowhere, and the file on the emulator is the shell's alone, gone at the end.
+# LIVE_RELEASE=1 walks the release as R8 shrinks it instead (releaseTest, -PdillaReleaseTest; chat.dilla.app.ReleaseWalk: the
+# same steps through the app's engine adapter, as a release's screens take no loopback address). PHONE_ENGINE_OUT must then
+# hold an engine built with PHONE_ENGINE_PROBE=1 (the probe's own test is in that test APK too).
 # Usage: live.sh [passes]   (default 1; the plan asks for three in a row)
 # Needs SHELL_OUT (the Gradle build folder), ANDROID_HOME, JAVA_HOME, PHONE_ENGINE_OUT as build-android.sh wrote it, WALK_HOST (the built
-# walk-host) with DILLA_TESTHOST and DILLA_CORE_WASI for it, and node. Every step has a time limit. Exit: 0 every pass passed, 1 a step failed,
+# walk-host) with DILLA_TESTHOST and DILLA_CORE_WASI for it, call-peer beside it (or DILLA_CALL_PEER; WALK.md), and node. Every step has a time limit. Exit: 0 every pass passed, 1 a step failed,
 # 2 usage.
 set -euo pipefail
 : "${SHELL_OUT:?}" "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${WALK_HOST:?set WALK_HOST to the built walk-host}"
@@ -24,6 +29,9 @@ device_file=/data/local/tmp/dilla-walk.json
 home_mark=/data/local/tmp/dilla-walk-home
 app=chat.dilla
 runner=chat.dilla.test/androidx.test.runner.AndroidJUnitRunner
+suite=Walk
+install=(:app:installDebug :app:installDebugAndroidTest)
+if [ "${LIVE_RELEASE:-}" = 1 ]; then suite=ReleaseWalk; install=(-PdillaReleaseTest :app:installReleaseTest :app:installReleaseTestAndroidTest); fi
 mkdir -p "$SHELL_OUT/tmp"
 work=
 host_pid=
@@ -66,16 +74,19 @@ field() { node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end
 # One instrumented test, by name: it passes only on "OK (1 test)".
 walk() {
   local out
-  out=$(timeout 300 "${adb[@]}" shell am instrument -w -e class "chat.dilla.app.Walk#$1" "$runner" 2>&1) || true
+  out=$(timeout 300 "${adb[@]}" shell am instrument -w -e class "chat.dilla.app.$suite#$1" "$runner" 2>&1) || true
   # A failed step leaves a picture of where the app was: a page with a secret on it shows black (FLAG_SECURE).
   if ! grep -q "OK (1 test)" <<<"$out"; then
-    timeout 30 "${adb[@]}" pull /data/local/tmp/dilla-walk-failed.png "$SHELL_OUT/tmp/walk-$1.png" >/dev/null 2>&1
-    timeout 20 "${adb[@]}" shell rm -f /data/local/tmp/dilla-walk-failed.png >/dev/null 2>&1
+    # ReleaseWalk takes no picture: a missing one is no reason to end without saying what failed.
+    timeout 30 "${adb[@]}" pull /data/local/tmp/dilla-walk-failed.png "$SHELL_OUT/tmp/walk-$1.png" >/dev/null 2>&1 || true
+    timeout 20 "${adb[@]}" shell rm -f /data/local/tmp/dilla-walk-failed.png >/dev/null 2>&1 || true
   fi
   # What failed, with what was on the screen, through scripts/phone-walk-mask.mjs: no secret of the walk, no group of the key, no field's text.
   grep -q "OK (1 test)" <<<"$out" || {
     sed -n '/^Error in\|^Failure in/,/^\tat /p' <<<"$out" | grep -v "^ *|  *|-Node\|Shape = \|Actions = \[ClearTextSubstitution" | head -200 |
-      WALK_SECRETS=$secrets node "$android/../../scripts/phone-walk-mask.mjs" >&2
+      WALK_SECRETS=$secrets node "$android/../../scripts/phone-walk-mask.mjs" >&2 || true
+    # A run that never reached a test (the runner's own error) prints no "Error in": its last lines, masked the same way.
+    grep -q '^Error in\|^Failure in' <<<"$out" || tail -n 20 <<<"$out" | WALK_SECRETS=$secrets node "$android/../../scripts/phone-walk-mask.mjs" >&2 || true
     fail "$1 did not pass"
   }
 }
@@ -85,7 +96,7 @@ if [ "$(timeout 10 "${adb[@]}" get-state 2>/dev/null)" != device ]; then
   timeout 330 "$android/scripts/emulator.sh" start >/dev/null || fail "the emulator did not start"
 fi
 # The app and its test, built against the engine in PHONE_ENGINE_OUT, installed on this emulator alone.
-ANDROID_SERIAL=$serial timeout 900 nice -n 19 "$android/gradlew" -q -p "$android" --max-workers=2 :app:installDebug :app:installDebugAndroidTest \
+ANDROID_SERIAL=$serial timeout 900 nice -n 19 "$android/gradlew" -q -p "$android" --max-workers=2 "${install[@]}" \
   || fail "the app or its test did not install"
 
 for pass in $(seq "$passes"); do
@@ -152,6 +163,12 @@ for pass in $(seq "$passes"); do
   # 4.
   timeout 20 "${adb[@]}" shell am force-stop "$app" >/dev/null
   walk afterARestartHomeComesWithoutASignIn
+
+  # A voice call with the peer, who is in the host's voice channel (WALK.md): the debug app alone (ReleaseWalk goes through the adapter).
+  if [ "$suite" = Walk ]; then
+    timeout 20 "${adb[@]}" shell am force-stop "$app" >/dev/null
+    walk aVoiceCallFromHomeAndBack
+  fi
 
   # 5.
   control /received | node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () =>

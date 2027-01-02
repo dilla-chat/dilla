@@ -2,6 +2,16 @@ import ScreenModels
 import SwiftUI
 
 /// The call that goes on, above the tabs. It leads back to it, and has the two things one must reach at once.
+extension View {
+  /// VoiceOver's Magic Tap mutes and unmutes the call from anywhere on a page that shows its bar, as it does in the room. Without a
+  /// call the page offers none, and the system's own (play and pause) is left to it. The page stays the same view either way.
+  func magicTapMutes(_ bar: CallBar?, _ mute: @escaping () -> Void) -> some View {
+    accessibilityActions {
+      if bar != nil { Color.clear.accessibilityAction(.magicTap, mute) }
+    }
+  }
+}
+
 struct CallBarView: View {
   @Environment(\.look) private var look
   @Environment(\.isLowWindow) private var isLow

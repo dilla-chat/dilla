@@ -18,14 +18,41 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [features]
 # The live tests' hooks (a store that reads as open, a crash before an erase): never in the shipped library. The
 # dev-dependency on this crate below turns it on for the tests.
-testing = []
+testing = [
+    "dilla-call-session?/test-hooks",
+    "dilla-call-session?/testing",
+    "dilla-media?/testing",
+    "webrtc-sys?/dilla-test-frames",
+]
+# Voice, v1 (SURFACE.md): the voice channels' calls and records. On in the shipped phone builds once E2 runs the call
+# driver under them; until then (task E1) the calls answer E_VOICE_NOT_READY and the views are empty.
+voice = ["dep:dilla-media", "dep:dilla-call-session", "dep:livekit", "dep:webrtc-sys"]
+# Testing only (the app's instrumented FactoryOnThePhone): `voice_factory_probe`. Never in a shipped library:
+# build-android.sh builds it only with PHONE_ENGINE_PROBE=1, into a folder of its own, and check-engine-so.sh fails a
+# library that has it unless asked for one.
+factory-probe = ["voice"]
 
 [dependencies]
 dilla-client = { path = "../desktop/dilla-client", default-features = false }
+# The desktop's media (voice): no screen or camera sources and no application sound; DeepFilterNet3 as on the desktop
+# (phone voice plan, owner 2027-01-01). It is what the LiveKit patches below are for.
+dilla-media = { path = "../desktop/dilla-media", default-features = false, features = ["enhanced-noise"], optional = true }
+# The one call driver (phone voice plan, section 2), without the desktop's share and sounds.
+dilla-call-session = { path = "../desktop/dilla-call-session", optional = true }
+# Named only so the tests can reach them (tests/hook_enforced.rs: a PeerConnection without the dilla-sframe hook is
+# refused); already linked through dilla-media, so the library gains nothing.
+livekit = { version = "=0.11.0", optional = true }
+webrtc-sys = { version = "=0.3.54", optional = true }
 uniffi = "=0.33.0"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 url = "2"
 zeroize = "1"
+
+# Android's JNI entry points (src/android.rs): the JNI types, and the context cpal's AAudio host reads (the one copy
+# cpal links, already in the lock).
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "=0.3.1"
+ndk-context = "=0.1.1"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
@@ -42,9 +69,20 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net",
 serde_json = "1"
 log = "0.4"
 
-# The phones' walk host (WALK.md): dev-only, it links the testing host.
+# The phones' walk host (WALK.md): dev-only, it links the testing host. It runs call-peer (below) for its voice channel.
 [[example]]
 name = "walk-host"
+
+# The desktop's call participant (dilla-media examples/call-peer.rs), the same source built with the phone's media: the
+# E3 walk (tests/voice_live.rs) runs it in a process of its own (the frame hook is process-wide) on the call's far side.
+[[example]]
+name = "call-peer"
+path = "../desktop/dilla-media/examples/call-peer.rs"
+required-features = ["voice"]
+
+# examples/call-peer is dilla-media's own source: its `app-audio` arms are that crate's feature, never one of this crate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("app-audio"))'] }
 
 [profile.release]
 lto = "thin"
@@ -72,3 +110,20 @@ openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "e0
 openmls_serialization_helpers = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
 openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
 openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+# LiveKit's webrtc-sys 0.3.54 with the dilla-sframe/1 encoded-frame hook (Tasks 2 and 11): every
+# RtpSender and RtpReceiver gets dilla's transformer, and no PeerConnection is created without one
+# installed. core/vendor/README.md, "webrtc-sys 0.3.54".
+webrtc-sys = { path = "../../core/vendor/webrtc-sys" }
+# LiveKit's libwebrtc 0.4.1 with a track's C++ handle public (Task 11), so a receiver is bound by
+# its own track object, never by a track id the SFU chose. core/vendor/README.md, "libwebrtc 0.4.1".
+libwebrtc = { path = "../../core/vendor/libwebrtc" }
+# LiveKit's Rust SDK 0.11.0 with two changes. Its fast-publish negotiation stops when its session closes: it waited up to
+# 10 s for an answer a closed room never gets, holding the closed PeerConnections and their frame transformers. And a
+# first video publish hands its start bitrate to libwebrtc's API: the SDK wrote it into every video section of the offer,
+# which made libwebrtc rebuild the receive stream of every video being watched. core/vendor/README.md, "livekit 0.11.0".
+livekit = { path = "../../core/vendor/livekit" }
+# cpal 0.18.2 with a PulseAudio record stream's `max_length` left to the server, as its unreleased master has it: capped at
+# one 10 ms fragment, pipewire-pulse threw away all but 10 ms of every graph cycle over 40 ms (a Pro Audio headset's 2048
+# samples), and the microphone was robotic and choppy. Drop when a cpal release after 0.18.2 leaves a record stream's
+# max_length open. core/vendor/README.md, "cpal 0.18.2".
+cpal = { path = "../../core/vendor/cpal" }

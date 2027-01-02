@@ -40,7 +40,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app
         # An app exports nothing: without this the Rust symbols of the engine stood in its export table.
-        OTHER_LDFLAGS: ["$(inherited)", "-Wl,-no_exported_symbols"]
+        OTHER_LDFLAGS: ["$(inherited)", "-Wl,-no_exported_symbols", "-ObjC"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
@@ -48,6 +48,10 @@ targets:
       path: Dilla/Info.plist
       properties:
         CFBundleDisplayName: Dilla Chat
+        # Asked before a voice call's first join (the phone voice plan, task I1's words).
+        NSMicrophoneUsageDescription: Dilla uses your microphone in encrypted calls.
+        # A voice call goes on with the app out of sight (CallKit's call, the audio session); voip only later, with PushKit.
+        UIBackgroundModes: [audio]
         UILaunchScreen: {}
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -69,7 +73,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.app.testhost
-        OTHER_LDFLAGS: ["$(inherited)", "-Wl,-no_exported_symbols"]
+        OTHER_LDFLAGS: ["$(inherited)", "-Wl,-no_exported_symbols", "-ObjC"]
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TEST_HOST
         GENERATE_INFOPLIST_FILE: NO

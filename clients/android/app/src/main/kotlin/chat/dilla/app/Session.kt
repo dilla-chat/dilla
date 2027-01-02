@@ -21,8 +21,8 @@ data class History(val progress: Progress?, val hasGaps: Boolean, val endsIn: Lo
 
 /**
  * The client of one account, while the app is seen and only then: [start] when it comes to the front, [stop] when it goes, so that no file of the
- * store stays open in the background. Every start and stop is on one thread of its own, in order. [changes] counts the client's changes (not its own
- * numbers), and the pages read anew at each.
+ * store stays open in the background; while a voice call lives it runs on out of sight, and stops once the call ends there. Every start and stop is
+ * on one thread of its own, in order. [changes] counts the client's changes (not its own numbers), and the pages read anew at each.
  */
 class Session(
     private val engine: Engine,
@@ -30,7 +30,18 @@ class Session(
     private val roots: () -> List<ByteArray>,
     private val remembered: Remembered,
     private val waitMs: Long = 1000,
-) {
+) : CallLife {
+    /** A voice call lives: the client runs on out of sight until it ends (VoiceHolder). */
+    @Volatile private var holdsCall = false
+
+    override fun callStarted() { holdsCall = true }
+
+    /** The call ended: out of sight, the client stops now, as it would have when the app went. */
+    override fun callEnded() {
+        holdsCall = false
+        calls.execute { if (!front.value && !holdsCall) end() }
+    }
+
     private val calls = Executors.newSingleThreadExecutor { Thread(it, "engine").apply { isDaemon = true } }
     private val watcher = Executors.newSingleThreadExecutor { Thread(it, "engine-changes").apply { isDaemon = true } }
     private val version = MutableStateFlow(0L)
@@ -104,7 +115,8 @@ class Session(
     fun stop(changingConfigurations: Boolean = false) {
         if (changingConfigurations) return
         front.value = false
-        calls.execute { end() }
+        // While a call lives the client runs on, out of sight too: the call's end stops it (callEnded).
+        calls.execute { if (!holdsCall) end() }
     }
 
     /** After a sign-in: this instance is the one the app opens, now and at the next start. */
@@ -157,17 +169,25 @@ class Session(
         running = client
         watcher.execute {
             while (running === client) {
-                val changed = try { client.nextChange(waitMs) } catch (e: EngineException) { break }
+                val changed = try {
+                    client.nextChange(waitMs)
+                } catch (e: EngineException) {
+                    // Stopped by itself, with whatever ended in the same change: one more change, so that a call is read again and goes.
+                    version.update { it + 1 }
+                    break
+                }
                 if (changed != null) version.update { it + 1 }
             }
         }
     }
 
+    /** Stops the client. Its end is a change too: a call it held sees its room go (VoiceHolder). */
     private fun end() {
         val client = running ?: return
         running = null
         host = null
         runCatching { client.stop() }
+        version.update { it + 1 }
     }
 }
 

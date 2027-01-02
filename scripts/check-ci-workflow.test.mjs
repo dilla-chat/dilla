@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkIosUploads, checkSizeBudgetOverride, checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -342,11 +342,11 @@ jobs:
       - if: needs.changes.outputs.shared != 'false'
         run: cargo fmt --all --check
       - if: needs.changes.outputs.shared != 'false'
-        run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
       - if: needs.changes.outputs.shared != 'false'
         run: |
           sudo prlimit --pid "$$" --memlock=268435456:268435456
-          cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
+          cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
       - run: cargo build -p dilla-testkit --release --locked
       - run: bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit
       - uses: ${use('actions/upload-artifact')}
@@ -2116,7 +2116,7 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
 const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
 
 test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
-  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'engine', 'mobile-ok']);
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'android', 'engine', 'ios', 'mobile-ok']);
   assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0);
@@ -2127,8 +2127,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
   const ok = jobs['mobile-ok'];
   assert.equal(ok.if, 'always()');
-  assert.deepEqual(ok.needs, ['changes', 'design', 'android', 'engine']);
-  const of = (changes, design, android, engine = android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android }, engine: { result: engine } });
+  assert.deepEqual(ok.needs, ['changes', 'design', 'android', 'engine', 'ios']);
+  const of = (changes, design, android, engine = android, ios = android) => ({ changes: { result: changes }, design: { result: design }, android: { result: android }, engine: { result: engine }, ios: { result: ios } });
   for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
     assert.equal(okJobPasses(ok, of('success', 'success', 'success'), github), true);
     assert.equal(okJobPasses(ok, of('success', 'skipped', 'skipped'), github), true, 'the phone jobs skipped by their area');
@@ -2137,6 +2137,7 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
       assert.equal(okJobPasses(ok, of('success', result, 'success'), github), false, `changes green, design ${result}`);
       assert.equal(okJobPasses(ok, of('success', 'success', result), github), false, `changes green, android ${result}`);
       assert.equal(okJobPasses(ok, of('success', 'success', 'success', result), github), false, `changes green, engine ${result}`);
+      assert.equal(okJobPasses(ok, of('success', 'success', 'success', 'success', result), github), false, `changes green, ios ${result}`);
     }
   }
   for (const [what, from, to, needle] of [
@@ -2144,8 +2145,8 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
     ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
     ['an ok job that a failed need skips', '\n    if: always()\n', '\n', 'job "mobile-ok" must carry the job-level if: always()'],
-    ['an ok job that needs nothing', '    needs: [changes, design, android, engine]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
-    ['an ok job that leaves a phone job out', '    needs: [changes, design, android, engine]\n', '    needs: [changes, design, android]\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that needs nothing', '    needs: [changes, design, android, engine, ios]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that leaves a phone job out', '    needs: [changes, design, android, engine, ios]\n', '    needs: [changes, design, android, engine]\n', 'job "mobile-ok" must list every other job'],
     ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
     ['the Android job without its gate', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", '\n', 'job "android" must carry the job-level if: needs.changes.outputs.mobile != \'false\' || needs.changes.outputs.phone-engine != \'false\''],
     ['the Android job on another area', " if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", " if: needs.changes.outputs.desktop != 'false'\n", 'job "android" must carry the job-level if:'],
@@ -2157,16 +2158,48 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['no unit tests', '        run: cargo test --locked --workspace\n', '        run: "true"\n', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --workspace'],
     ['the live tests left out', ' --test live -- --ignored --test-threads=2', ' --test live --test-threads=2', 'job "engine" is missing: working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored'],
     ['the live tests in the root workspace', '      - name: Live tests against the test host\n        working-directory: clients/phone-engine\n', '      - name: Live tests against the test host\n', 'run: cargo test --locked --test live -- --ignored'],
+    ['the phone patch check\'s test gone from the engine job', '      - run: node --test scripts/check-phone-engine-patches.test.mjs\n', '', 'job "engine" is missing: - run: node --test scripts/check-phone-engine-patches.test.mjs'],
+    ['the LLVM repository without its signing key', 'deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg]', 'deb [trusted=yes]', 'job "engine" is missing: - name: Add the LLVM 21 apt repository'],
+    ['the deny of the engine\'s lock gone', 'check advisories sources', 'check sources', 'job "engine" is missing: for target in'],
+    ['the deny install gone', '      - run: bash scripts/install-ci-tool.sh cargo-deny\n', '', 'job "engine" is missing: - run: bash scripts/install-ci-tool.sh cargo-deny'],
+    ['the phone patch check gone from the engine job', '      - run: npm run check:phone-engine-patches\n', '', 'job "engine" is missing: - run: npm run check:phone-engine-patches'],
+    ['the one-call-driver test gone from the engine job', '      - run: node --test scripts/check-one-call-driver.test.mjs\n', '', 'job "engine" is missing: - run: node --test scripts/check-one-call-driver.test.mjs'],
+    ['the one-call-driver check gone from the engine job', '      - run: npm run check:one-call-driver\n      - uses: actions/setup-go', '      - uses: actions/setup-go', 'job "engine" is missing: - run: npm run check:one-call-driver'],
     ['no test host', '          go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost\n', '', 'job "engine" is missing: go build -tags dilla_testhost'],
     ['an old WASI core', '          cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked\n', '', 'job "engine" is missing: cargo build -p dilla-core-wasi'],
     ['the test host not handed on', '            echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"\n', '', 'job "engine" is missing: echo "DILLA_TESTHOST='],
     ['the engine\'s inputs missing from the filter', '      phone-engine: ${{ steps.areas.outputs.phone-engine }}\n', '', 'job "changes" is missing: phone-engine:'],
-    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64'],
-    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android'],
+    ['no engine before Gradle', '      - run: bash clients/phone-engine/build-android.sh x86_64 arm64\n', '', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64 arm64'],
+    ['the phones\' ABI, and its size budget, left out of pull requests', 'build-android.sh x86_64 arm64\n', 'build-android.sh x86_64\n', 'job "android" is missing: - run: bash clients/phone-engine/build-android.sh x86_64 arm64'],
+    ['the APK check gone', '      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64\n', '', 'job "android" is missing: - run: bash scripts/check-android-apk.sh'],
+    ['no release APK built', ' :engine:assembleDebug :app:assembleRelease', ' :engine:assembleDebug', 'job "android" is missing: run: ./gradlew'],
+    ['the library checks\' tests gone', '      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs\n', '', 'job "android" is missing: - run: node --test scripts/check-engine-so.test.mjs'],
+    ['the engine for both ABIs, without the Rust target of the phones', '      - run: rustup target add x86_64-linux-android aarch64-linux-android\n', '', 'job "android" is missing: - run: rustup target add x86_64-linux-android aarch64-linux-android'],
     ['no NDK', " 'ndk;28.2.13676358'", '', "job \"android\" is missing: 'ndk;28.2.13676358'"],
     ['Gradle without the verification metadata in force', ' --dependency-verification strict', ' --dependency-verification lenient', 'job "android" is missing: run: ./gradlew'],
     ['a module left untested', ' :gallery:testDebugUnitTest', '', 'job "android" is missing: run: ./gradlew'],
     ['a third-party Gradle action', '      - name: Unit tests of', '      - uses: gradle/actions/setup-gradle@0000000000000000000000000000000000000000 # v5\n      - name: Unit tests of', 'gradle/actions/setup-gradle@0000000000000000000000000000000000000000 is not a GitHub-owned action'],
+    // The iOS job (C1): one Mac, a named Xcode, the engine with voice over the checked libwebrtc, XcodeGen by digest, both packages' tests, the app.
+    ['the iOS job without its gate', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", '  ios:\n    needs: [changes]\n', 'job "ios" must carry the job-level if:'],
+    ['the iOS job on the engine\'s inputs too, a Mac for every dilla-client change', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", 'job "ios" must carry the job-level if:'],
+    ['the iOS job on the image\'s default Xcode', '      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n', '', 'job "ios" is missing: DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer'],
+    ['the iOS job on another image', '    runs-on: xcode-27\n', '    runs-on: macos-15\n', 'job "ios" is missing: runs-on: xcode-27'],
+    ['the checked libwebrtc where the engine does not look', '      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc\n', '', 'job "ios" is missing: PHONE_ENGINE_LIBWEBRTC:'],
+    ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh --no-lto simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh --no-lto simulator'],
+    ['an XcodeGen of the image, unchecked', '      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/fetch-xcodegen.sh'],
+    ['the projects not generated', '      - run: sh clients/ios/scripts/generate.sh\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/generate.sh'],
+    ['PhoneClient untested', '          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"\n', '', 'job "ios" is missing: swift test --package-path PhoneClient'],
+    ['ScreenModels untested', '          swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"\n', '', 'job "ios" is missing: swift test --package-path ScreenModels'],
+    ['no app built', ' CODE_SIGNING_ALLOWED=NO build-for-testing\n', ' CODE_SIGNING_ALLOWED=NO -showBuildSettings\n', 'job "ios" is missing: run: xcodebuild -project App/Dilla.xcodeproj'],
+    ['the voice factory untried in the app', ' -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1', ' -only-testing:WalkUITests/WalkUITests/testConnectStandsAboveTheKeyboard 2>&1', 'job "ios" is missing: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid"'],
+    ['the simulator tested cold', '          xcrun simctl bootstatus "$udid" -b\n', '', 'job "ios" is missing: xcrun simctl bootstatus "$udid" -b'],
+    ['the simulator never booted first', '          xcrun simctl boot "$udid"\n', '', 'job "ios" is missing: xcrun simctl boot "$udid"'],
+    ['the simulator left behind', "          trap 'xcrun simctl delete \"$udid\"' EXIT\n", '', 'job "ios" is missing: trap'],
+    ['the smoke test unbounded', ' -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building', ' test-without-building', 'job "ios" is missing: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid"'],
+    ['a retry on any failure', "          grep -qE 'crashed while preparing|handleStalledWait' \"$RUNNER_TEMP/smoke.log\" || exit 1\n", '', "job \"ios\" is missing: grep -qE 'crashed while preparing"],
+    ['a test that ran not counted', "          grep -qF \"Test Case '-[WalkUITests.WalkUITests testTheVoiceFactoryComesUpInTheAppAsLinked]' passed\" \"$RUNNER_TEMP/smoke.log\" && grep -qF 'Executed 1 test, with 0 failures' \"$RUNNER_TEMP/smoke.log\" && ! grep -qE 'Executed ([02-9]|[1-9][0-9]+) tests' \"$RUNNER_TEMP/smoke.log\" || { echo \"::error::the voice factory smoke test did not run as the one test\"; exit 1; }\n", '', 'job "ios" is missing: grep -qF'],
+    ['any test count taken', "Executed ([02-9]|[1-9][0-9]+) tests", "Executed ([2-9]|[1-9][0-9]+) tests", 'job "ios" is missing: grep -qF'],
+    ['the app as it ships unchecked', '        run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator\n', '        run: echo skipped\n', 'job "ios" is missing: run: sh scripts/check-release.sh'],
     ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
     ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
     ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
@@ -2623,6 +2656,12 @@ const UNFOLLOWED = {
   'scripts/gen-phone-design.test.mjs': { calls: 1, starts: ['scripts/gen-phone-design.mjs'] },
   'scripts/check-phone-sources.test.mjs': { calls: 4, starts: ['scripts/check-phone-sources.mjs'] },
   'scripts/phone-shots-list.test.mjs': { calls: 1, starts: ['scripts/phone-shots-list.mjs'] },
+  // The engine library check, run by its test through bash on libraries it builds with cc and ar (no package imported).
+  'scripts/check-engine-so.test.mjs': { calls: 2, starts: ['scripts/check-engine-so.sh'] },
+  // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
+  'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
+  // The engine build's two helpers, run by their test through bash on workspaces and folders it writes (no package imported).
+  'scripts/phone-engine-build.test.mjs': { calls: 7, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh', 'scripts/lib/pinned-libwebrtc.sh'] },
 };
 
 /**
@@ -5083,11 +5122,22 @@ test('every Rust CI job uses sccache, and no release build does', () => {
   assert.ok(sccacheProblems({ 'desktop-gpui.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('desktop-gpui.yml') && p.includes('must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': (t) => mustChange(t, '      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"android" must set env RUSTC_WRAPPER')));
-  const engineJob = (t) => t.slice(t.indexOf('\n  engine:\n'), t.indexOf('\n  mobile-ok:\n'));
+  const engineJob = (t) => t.slice(t.indexOf('\n  engine:\n'), t.indexOf('\n  ios:\n'));
   const inEngine = (from, to) => (t) => t.replace(engineJob(t), mustChange(engineJob(t), from, to));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine(action, '\n') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must run mozilla-actions/sccache-action')));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine('      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('mobile.yml') && p.includes('"engine" must set env RUSTC_WRAPPER')));
   assert.ok(sccacheProblems({ 'mobile.yml': inEngine('        run: sccache --show-stats\n', '        run: echo done\n') }).some((p) => p.includes('"engine" must end with a step')));
+  // The iOS job compiles the engine through build-ios.sh: a Rust job like the others, though no cargo stands in it.
+  const iosJob = (t) => t.slice(t.indexOf('\n  ios:\n'), t.indexOf('\n  mobile-ok:\n'));
+  const inIos = (from, to) => (t) => t.replace(iosJob(t), mustChange(iosJob(t), from, to));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos(action, '\n') }).some((p) => p.includes('"ios" must run mozilla-actions/sccache-action')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos('      RUSTC_WRAPPER: sccache\n', '') }).some((p) => p.includes('"ios" must set env RUSTC_WRAPPER')));
+  assert.ok(sccacheProblems({ 'mobile.yml': inIos('        run: sccache --show-stats\n', '        run: echo done\n') }).some((p) => p.includes('"ios" must end with a step')));
+  // SwiftPM's build folders are cached under runner.temp, never in the workspace, where the engine's build folder lies.
+  for (const path of ['clients/ios/.build', '${{ github.workspace }}/swiftpm', '${{ env.PHONE_ENGINE_OUT }}']) {
+    const problems = sccacheProblems({ 'mobile.yml': inIos('          path: ${{ runner.temp }}/swiftpm\n', `          path: ${path}\n`) });
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "ios"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
   assert.ok(sccacheProblems({ 'server.yml': (t) => mustChange(t, 'run: sccache --show-stats', 'run: true') }).some((p) => p.includes('must end with a step `if: always()`')));
   for (const file of RELEASE_BUILD_FILES) {
     const problems = sccacheProblems({ [file]: (t) => `${t}\n# RUSTC_WRAPPER: sccache\n` });
@@ -5106,6 +5156,67 @@ test('no CI job caches target/', () => {
   for (const file of SCCACHE_FILES) assert.match(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'), /~\/\.cargo\/registry\n\s+~\/\.cargo\/git\n/, file);
   // The Windows "saved even when a leg fails" target/ save is gone.
   assert.doesNotMatch(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8'), /always\(\) && steps\.cache\.outputs\.cache-hit/);
+});
+
+test('no CI cache holds the phone engine\'s build folder', () => {
+  const registry = '            ~/.cargo/git\n';
+  for (const path of ['target-phone', 'target-phone/libwebrtc', '${{ github.workspace }}/target-phone', '${{ env.CARGO_TARGET_DIR }}/libwebrtc', '${{ env.PHONE_ENGINE_OUT }}', '${{ github.workspace }}', '.', '**']) {
+    const problems = sccacheProblems({ 'mobile.yml': (t) => mustChange(t, registry, `${registry}            ${path}\n`) });
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
+});
+
+test('a CI cache path that could take in the phone engine\'s build folder or its libwebrtc is refused', () => {
+  const registry = '            ~/.cargo/git\n';
+  const add = (path) => sccacheProblems({ 'mobile.yml': (t) => mustChange(t, registry, `${registry}            ${path}\n`) });
+  for (const path of [
+    'target*', 'target-*', '*-phone', './target*', '${{ github.workspace }}/target*', '**/libwebrtc', '${{ github.workspace }}/**/libwebrtc',
+    'target-phon?', 'target-[p]hone', '{target-phone,x}', '~/**', '~/work', '~/./work', '/home/runner/work', '~/.cargo/../work', '${{ matrix.dir }}', '${{ runner.temp }}/../work',
+    'libwebrtc', '${{ runner.temp }}/libwebrtc',
+    // The parent of build-android.sh's default CARGO_TARGET_DIR (~/.cache/dg/target-phone-app).
+    '~/.cache', '~/.cache/', '~/.cache/dg', '~/.cache/dg/', '~/.cache/dg/target-phone-app',
+  ]) {
+    const problems = add(path);
+    assert.ok(problems.some((p) => p.startsWith('mobile.yml: job "android"') && p.includes('the phone engine\'s build folder')), `${path}: ${problems.join('|')}`);
+  }
+  for (const path of ['~/.gradle/caches', '~/.cache/sccache', '${{ runner.temp }}/ucd']) assert.deepEqual(add(path), [], path);
+});
+
+test('no workflow sets ENGINE_SIZE_BUDGET: the size checks read the committed budget', () => {
+  assert.deepEqual(checkSizeBudgetOverride(REPO_ROOT), []);
+  for (const [file, from, to] of [
+    ['mobile.yml', "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      ENGINE_SIZE_BUDGET: /dev/null\n"],
+    ['android-release.yml', '      - run: bash clients/phone-engine/build-android.sh arm64\n', '      - run: echo "ENGINE_SIZE_BUDGET=x" >> "$GITHUB_ENV"\n      - run: bash clients/phone-engine/build-android.sh arm64\n'],
+    ['server.yml', 'jobs:\n', 'env:\n  ENGINE_SIZE_BUDGET: x\njobs:\n'],
+  ]) {
+    const problems = checkSizeBudgetOverride(sccacheRoot({ [file]: (t) => mustChange(t, from, to) }));
+    assert.ok(problems.some((p) => p.startsWith(`${file}:`) && p.includes('ENGINE_SIZE_BUDGET')), `${file}: ${problems.join('|')}`);
+  }
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (t) => mustChange(t, "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      ENGINE_SIZE_BUDGET: x\n") })], { encoding: 'utf8' });
+  assert.match(cli.stderr, /^mobile\.yml:\d+: sets ENGINE_SIZE_BUDGET/m);
+});
+
+test('no iPhone build reaches TestFlight without check-release.sh for a phone before it', () => {
+  assert.deepEqual(checkIosUploads(REPO_ROOT), []);
+  const job = (steps) => `name: testflight\non: workflow_dispatch\npermissions:\n  contents: read\njobs:\n  upload:\n    runs-on: xcode-27\n    steps:\n${steps}`;
+  const archive = '      - run: xcodebuild -project clients/ios/App/Dilla.xcodeproj -scheme Dilla -configuration Release archive -archivePath "$RUNNER_TEMP/Dilla.xcarchive"\n';
+  const check = '      - run: sh clients/ios/scripts/check-release.sh "$RUNNER_TEMP/release"\n';
+  const upload = '      - run: xcrun altool --upload-app -f "$RUNNER_TEMP/Dilla.ipa" -t ios\n';
+  const problemsOf = (steps) => checkIosUploads(workflowsRoot({ 'testflight.yml': () => job(steps) }));
+  assert.deepEqual(problemsOf(archive + check + upload), [], 'checked, then uploaded');
+  for (const [what, steps, needle] of [
+    ['no check', archive + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check after the upload', archive + upload + check, 'without running clients/ios/scripts/check-release.sh'],
+    ['the simulator\'s check, not a phone\'s', archive + check.replace('"\n', '" simulator\n') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check allowed to fail', archive + check.replace('      - run:', '      - continue-on-error: true\n        run:') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check beside another command', archive + check.replace('"\n', '" || true\n') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['built again after the check', check + archive + upload, 'builds the iPhone app again'],
+    ['an upload by an action', archive + '      - uses: apple-actions/upload-testflight-build@0000000000000000000000000000000000000000 # v3\n', 'without running clients/ios/scripts/check-release.sh'],
+    ['an upload by fastlane', archive + '      - run: fastlane pilot upload --ipa Dilla.ipa\n', 'without running clients/ios/scripts/check-release.sh'],
+    ['an engine without LTO uploaded', '      - run: bash clients/phone-engine/build-ios.sh --no-lto device\n' + archive + check + upload, 'builds the engine without LTO (--no-lto, CI\'s)'],
+  ]) assertReported(problemsOf(steps), needle, what);
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'testflight.yml': () => job(archive + upload) })], { encoding: 'utf8' });
+  assert.match(cli.stderr, /^testflight\.yml: job "upload" uploads the iPhone app/m);
 });
 
 test('sccache falls back on cache I/O errors', () => {
@@ -5456,7 +5567,9 @@ test('the Android pre-release builds without the key, signs on a runner of its o
     ['v3 off', inSign('--v3-signing-enabled true --v4', '--v3-signing-enabled false --v4'), 'job "sign" is missing: --v1-signing-enabled false'],
     ['a sign job that writes', inSign('    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n'), 'job "sign" must have permissions: contents: read'],
     ['lenient verification', (t) => mustChange(t, ' --dependency-verification strict ', ' --dependency-verification lenient '), 'job "build" is missing: run: ./gradlew'],
-    ['one ABI', (t) => mustChange(t, 'build-android.sh arm64 x86_64', 'build-android.sh arm64'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64 x86_64'],
+    ['the emulator\'s ABI released too', (t) => mustChange(t, 'build-android.sh arm64\n', 'build-android.sh arm64 x86_64\n'), 'job "build" is missing: - run: bash clients/phone-engine/build-android.sh arm64\n'],
+    ['both ABIs in the APK', (t) => mustChange(t, ' -PdillaAbis=arm64-v8a :app:assembleRelease', ' :app:assembleRelease'), 'job "build" is missing: run: ./gradlew'],
+    ['no APK check', (t) => mustChange(t, 'run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk arm64-v8a', 'run: "true"'), 'job "build" is missing: run: bash scripts/check-android-apk.sh'],
     ['no debuggable check', (t) => mustChange(t, "if grep -q 'android:debuggable' <<<\"$manifest\"; then", 'if false; then'), 'android:debuggable'],
     ['a tag off main', (t) => mustChange(t, 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main', 'true'), 'git merge-base'],
     ['a dry run with the real key', (t) => mustChange(t, "    if: github.event_name == 'workflow_dispatch'\n", "    if: github.event_name == 'workflow_dispatch'\n    environment: android-release\n"), 'job "rehearse" must enter no environment'],

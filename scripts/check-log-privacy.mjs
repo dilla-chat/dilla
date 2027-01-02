@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 // A log line carries a code or a kind, never raw error text, a frame size or a device/window name:
 // Windows error text can hold paths and names, and a size or a title says what a person is watching.
-// Scans every log::/tracing:: macro in the desktop crates' src/ trees (calls may span lines).
+// Scans every log::/tracing:: macro in the src/ trees of the desktop crates (dilla-call-session, the one call driver,
+// among them) and of the phone engine (phone voice plan, section 6); calls may span lines.
 // Scope: only calls spelled `log::…!` or `tracing::…!`. println!/eprintln!/write! and macros imported
 // bare (`use tracing::warn; warn!(…)`) are out of scope; the tree uses the qualified form throughout.
 
@@ -220,11 +221,13 @@ export function loadAllowlist(path) {
   return out;
 }
 
+/** The trees scanned: the desktop's crates and the phones' engine (their src/ folders). */
+export const SCOPE = [['clients', 'desktop'], ['clients', 'phone-engine']];
+
 export function checkLogPrivacy(root, allow) {
-  const dir = join(root, 'clients', 'desktop');
-  if (!existsSync(dir)) return [];
+  const files = SCOPE.map((p) => join(root, ...p)).filter((d) => existsSync(d)).flatMap((d) => walk(d));
   const problems = [];
-  for (const file of walk(dir)) {
+  for (const file of files) {
     const rel = relative(root, file).split(sep).join('/');
     for (const leak of findLeaks(readFileSync(file, 'utf8'), rel)) {
       if (allow.some((a) => a.path === rel && leak.text.includes(a.needle))) continue;

@@ -82,7 +82,7 @@ private final class Flow: SurfaceFlow, @unchecked Sendable {
   }
 }
 
-private final class Client: SurfaceClient, @unchecked Sendable {
+private final class Client: SurfaceClient, SurfaceVoice, @unchecked Sendable {
   private let client: PhoneClient
   init(_ client: PhoneClient) { self.client = client }
 
@@ -109,6 +109,21 @@ private final class Client: SurfaceClient, @unchecked Sendable {
   }
   func reconnect() throws { try call { try client.reconnect() } }
   func stop() throws { try call { try client.stop() } }
+
+  // MARK: Voice (the platform's side: App/Dilla/Voice)
+
+  func voiceJoin(channelId: String, micAllowed: Bool) throws {
+    try call { try client.voiceJoin(channelId: channelId, micAllowed: micAllowed) }
+  }
+  func voiceLeave() throws { try call { try client.voiceLeave() } }
+  func voiceMute(on: Bool) throws { try call { try client.voiceMute(on: on) } }
+  func voiceInterrupted(on: Bool) throws { try call { try client.voiceInterrupted(on: on) } }
+  func voiceRouteChanged() throws { try call { try client.voiceRouteChanged() } }
+  func voiceDeafen(on: Bool) throws { try call { try client.voiceDeafen(on: on) } }
+  func voicePreview(channelId: String) throws -> SurfaceVoicePreview { Self.preview(try call { try client.voicePreview(channelId: channelId) }) }
+  func voiceRoom() -> SurfaceRoom? { client.voiceRoom().map(Self.room) }
+  func voicePersonVolume(personId: String, percent: UInt32) throws { try call { try client.voicePersonVolume(personId: personId, percent: percent) } }
+  func voiceMuteForMe(personId: String, on: Bool) throws { try call { try client.voiceMuteForMe(personId: personId, on: on) } }
 
   // MARK: The records
 
@@ -145,7 +160,78 @@ private final class Client: SurfaceClient, @unchecked Sendable {
   static func person(_ v: PersonView) -> SurfacePerson { SurfacePerson(id: v.id, name: v.name, handle: v.handle, isBot: v.isBot) }
 
   static func home(_ v: HomeView) -> SurfaceHome {
-    SurfaceHome(loaded: v.loaded, servers: v.servers.map(server), dmBadge: badge(v.dmBadge))
+    SurfaceHome(loaded: v.loaded, servers: v.servers.map(server), dmBadge: badge(v.dmBadge), voiceRows: v.voiceRows.map(voiceRow))
+  }
+
+  static func voicePerson(_ v: VoicePersonView) -> SurfaceVoicePerson {
+    SurfaceVoicePerson(person: person(v.person), isYou: v.isYou, speaking: v.speaking, muted: v.muted, deafened: v.deafened, mutedByModerator: v.mutedByModerator, idle: v.idle)
+  }
+
+  static func voiceRow(_ v: VoiceRowView) -> SurfaceVoiceRow {
+    SurfaceVoiceRow(channelId: v.channelId, serverId: v.serverId, name: v.name, people: v.people.map(voicePerson), count: v.count, isAfk: v.isAfk)
+  }
+
+  static func preview(_ v: VoicePreviewView) -> SurfaceVoicePreview {
+    let door: SurfaceDoor = switch v.door {
+    case .open(let leaves, let failed): .open(leaves: leaves, failed: failed)
+    case .joining: .joining
+    case .full(let here, let max): .full(here: here, max: max)
+    case .heldBack(let stop): .heldBack(stop: trustStop(stop))
+    case .networkBlocks(let instance): .networkBlocks(instance: instance)
+    case .gone: .gone
+    }
+    return SurfaceVoicePreview(channelId: v.channelId, room: v.room, server: v.server, people: v.people?.map(voicePerson), door: door)
+  }
+
+  static func trustStop(_ v: TrustStop) -> SurfaceTrustStop {
+    switch v {
+    case .personChanged(let name): .personChanged(name: name)
+    case .unknownDevice: .unknownDevice
+    case .otherIdentity: .otherIdentity
+    case .nothingToCompare: .nothingToCompare
+    case .leafFailed: .leafFailed
+    }
+  }
+
+  static func room(_ v: RoomView) -> SurfaceRoom {
+    let phase: SurfaceCallPhase = switch v.phase {
+    case .joining: .joining
+    case .live: .live
+    case .rejoining: .rejoining
+    case .ended: .ended
+    }
+    let mic: SurfaceMic = switch v.dock.mic {
+    case .on: .on
+    case .muted: .muted
+    case .off: .off
+    case .mutedByModerator: .mutedByModerator
+    }
+    let banner: SurfaceBanner? = v.banner.map {
+      switch $0 {
+      case .weak(let ping): .weak(ping: ping)
+      case .rejoining: .rejoining
+      case .moved(let back): .moved(back: back)
+      case .mutedByModerator: .mutedByModerator
+      case .noMicrophone: .noMicrophone
+      case .microphoneBlocked: .microphoneBlocked
+      case .pausedSafetyNumber(let name): .pausedSafetyNumber(name: name)
+      case .pausedUncheckedDevice: .pausedUncheckedDevice
+      case .onHoldForPhoneCall: .onHoldForPhoneCall
+      }
+    }
+    let end: SurfaceEnd? = v.end.map {
+      switch $0 {
+      case .lost: .lost
+      case .over: .over
+      case .closed: .closed
+      case .takenOver(let device): .takenOver(device: device)
+      case .disconnected: .disconnected
+      case .removed: .removed
+      }
+    }
+    return SurfaceRoom(
+      channelId: v.channelId, room: v.room, server: v.server, phase: phase, connected: v.connected, people: v.people.map(voicePerson), ping: v.ping,
+      dock: SurfaceDock(mic: mic, deafened: v.dock.deafened, deafenedByModerator: v.dock.deafenedByModerator), banner: banner, end: end, paused: v.paused)
   }
 
   static func server(_ v: ServerView) -> SurfaceServer {

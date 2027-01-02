@@ -109,13 +109,14 @@ import UIKit
       let picture = await picture(message(), text: text), lowest = try #require(picture.places(of: Colors.textBody, within: 40).map(\.y).max())
       return try #require(picture.places(of: Colors.textBody, in: CGRect(x: 0, y: lowest - 4, width: 1000, height: 5), within: 40).map(\.x).min())
     }
-    let normal = try await left(1), small = try await left(0.853), folded = try await left(LookSettings.textFactor(of: .accessibility1))
+    let normal = try await left(1), small = try await left(LookSettings.textFactor(of: .xSmall)), folded = try await left(LookSettings.textFactor(of: .accessibility1))
     #expect(abs(normal - Sizes.railIndent) < 2, "\(normal)")
     #expect(abs(small - Sizes.railIndentSmallest) < 2, "\(small)")
     #expect(abs(folded - Sizes.listSide) < 2, "\(folded)")
     let own = await picture(message(own: true)), theirs = await picture(message())
-    #expect(!own.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: Sizes.railIndent - 4, height: 80), within: 30).isEmpty, "the sign in the rail")
-    #expect(theirs.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: 400, height: 80), within: 30).isEmpty)
+    // In the rail, wherever the message stands in its picture.
+    #expect(!own.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: Sizes.railIndent - 4, height: 1000), within: 30).isEmpty, "the sign in the rail")
+    #expect(theirs.places(of: Colors.accent, in: CGRect(x: 0, y: 0, width: 400, height: 1000), within: 30).isEmpty)
   }
 
   /// A quote of your own message names you "You" in the accent, and is heard so; a quote of another's names its author.

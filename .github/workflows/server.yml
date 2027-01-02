@@ -169,14 +169,14 @@ jobs:
       - if: needs.changes.outputs.shared != 'false'
         run: cargo fmt --all --check
       - if: needs.changes.outputs.shared != 'false'
-        run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
+        run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
       # dilla-client and dilla-parity are excluded: dilla-client's tests need the Go test host and the WASI core,
       # and dilla-parity renders with GPUI + wgpu on a Vulkan adapter; desktop-gpui.yml runs both.
       # Kept as harmless headroom: the Bot store (SQLite3 Multiple Ciphers) no longer locks memory.
       - if: needs.changes.outputs.shared != 'false'
         run: |
           sudo prlimit --pid "$$" --memlock=268435456:268435456
-          cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
+          cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked
       - run: cargo build -p dilla-testkit --release --locked
       - run: cargo build -p dilla-bot-core --release --locked
       # The consumers run ubuntu-24.04 (glibc 2.39): a release binary needing a newer symbol version would not start there.

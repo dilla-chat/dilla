@@ -1,0 +1,147 @@
+{
+  "note": [
+    "What both phones make of the engine's voice records (clients/phone-engine/SURFACE.md, Voice v1). Read by the iPhone's PhoneClient and ScreenModels tests; Android's will read the same.",
+    "Inputs use the engine's names (phase Live, mic MutedByModerator); what a page shows uses words of its own, named below. A field that is not named is false, null or empty.",
+    "people: the one sign a person carries besides speaking, by what matters most: a moderator's mute before one's own deafen, a deafen before a mute (a deafened person is muted too), idle last.",
+    "bar: the call bar of Home and a conversation, from the room. Rejoining wins; then any microphone but On is muted; no bar once the call has ended.",
+    "line: the room header's line under the name. notConnected while an end is set or the media is not in; paused for a joined but paused call; connecting while rejoining; weak with a Weak banner; connectedMs with a ping; else connected.",
+    "toggle: what the dock's Microphone and Headset buttons ask for, as the desktop's toggles do: null where a press asks nothing. Unmuting undeafens too, so a deafened person's Microphone asks to unmute whatever it shows; a moderator's mute or deafen, and no microphone, are not the person's to open.",
+    "outputs: the room's Outputs sheet, from the system's inputs (ports: mic, headsetMic, bluetooth, usb, car, each with the name the system gives) and its route now (out: speaker, receiver, headphones, headsetMic, bluetooth (a call's, with its microphone), bluetoothA2DP and bluetoothLE (sound only), usb, car, airPlay; in: the port its microphone is). The speaker first, then the earpiece unless a cable takes its place, then each input but the phone's own microphone, then what the sound goes to now if it is none of those. A way: speaker, earpiece, wired, bluetooth (named), other (named, no word of ours). One is in use.",
+    "outputs on Android: Telecom gives endpoints (CallEndpointCompat), not inputs and a route. The current endpoint is out (and in, where it has a microphone); each other available endpoint but the earpiece and the speaker is a port. TYPE_EARPIECE is receiver, TYPE_SPEAKER speaker, TYPE_WIRED_HEADSET headsetMic (Telecom does not tell headphones from a headset: both take the earpiece's place), TYPE_BLUETOOTH bluetooth, named, and TYPE_STREAMING airPlay, named (other). Telecom has no endpoint of the kinds usb, car, bluetoothA2DP and bluetoothLE: those rows are the iPhone's alone.",
+    "systemMuted: whether the system's call (CallKit, Telecom) shows muted, from the dock: any microphone but On, and a deafened person, is muted there.",
+    "told: what the room says by itself between two lists. Who joins or leaves, by name, only while five are here at most before and after, never oneself; nothing while the call cannot tell (not connected, paused or rejoining), and the first list after that begins again. One's own microphone only between On and Muted, also while paused, and never while the banner is NoMicrophone or MicrophoneBlocked."
+  ],
+  "people": [
+    { "view": {}, "mark": "none" },
+    { "view": { "speaking": true }, "mark": "none", "speaking": true },
+    { "view": { "muted": true }, "mark": "muted" },
+    { "view": { "muted": true, "deafened": true }, "mark": "deafened" },
+    { "view": { "muted": true, "mutedByModerator": true }, "mark": "mutedByModerator" },
+    { "view": { "deafened": true, "mutedByModerator": true }, "mark": "mutedByModerator" },
+    { "view": { "idle": true }, "mark": "idle" },
+    { "view": { "idle": true, "muted": true }, "mark": "muted" },
+    { "view": { "isYou": true, "speaking": true }, "mark": "none", "speaking": true, "you": true }
+  ],
+  "bar": [
+    { "phase": "Live", "mic": "On", "bar": "connected" },
+    { "phase": "Joining", "mic": "On", "bar": "connected" },
+    { "phase": "Live", "mic": "Muted", "bar": "muted" },
+    { "phase": "Live", "mic": "Off", "bar": "muted" },
+    { "phase": "Live", "mic": "MutedByModerator", "bar": "muted" },
+    { "phase": "Rejoining", "mic": "Muted", "bar": "rejoining" },
+    { "phase": "Rejoining", "mic": "On", "bar": "rejoining" },
+    { "phase": "Ended", "mic": "On", "end": "Lost", "bar": null },
+    { "phase": "Live", "mic": "On", "end": "Over", "bar": null }
+  ],
+  "line": [
+    { "connected": true, "ping": 24, "line": "connectedMs" },
+    { "connected": true, "line": "connected" },
+    { "connected": false, "line": "notConnected" },
+    { "connected": true, "ping": 24, "end": "Lost", "line": "notConnected" },
+    { "connected": true, "ping": 24, "paused": true, "banner": "OnHoldForPhoneCall", "line": "paused" },
+    { "connected": true, "paused": true, "banner": "MutedByModerator", "line": "paused" },
+    { "connected": true, "ping": 24, "banner": "Rejoining", "line": "connecting" },
+    { "connected": true, "ping": 320, "banner": { "Weak": 320 }, "line": "weak" },
+    { "connected": true, "ping": 24, "banner": "NoMicrophone", "line": "connectedMs" }
+  ],
+  "toggle": [
+    { "dock": { "mic": "On" }, "mic": "mute", "headset": "deafen" },
+    { "dock": { "mic": "Muted" }, "mic": "unmute", "headset": "deafen" },
+    { "dock": { "mic": "On", "deafened": true }, "mic": "unmute", "headset": "undeafen" },
+    { "dock": { "mic": "Muted", "deafened": true }, "mic": "unmute", "headset": "undeafen" },
+    { "dock": { "mic": "Off" }, "mic": null, "headset": "deafen" },
+    { "dock": { "mic": "Off", "deafened": true }, "mic": null, "headset": "undeafen" },
+    { "dock": { "mic": "MutedByModerator" }, "mic": null, "headset": "deafen" },
+    { "dock": { "mic": "MutedByModerator", "deafened": true }, "mic": null, "headset": "undeafen" },
+    { "dock": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "mic": null, "headset": null }
+  ],
+  "outputs": [
+    { "ports": [], "out": "speaker", "list": [{ "way": "speaker", "inUse": true }, { "way": "earpiece" }] },
+    { "ports": [], "out": "receiver", "list": [{ "way": "speaker" }, { "way": "earpiece", "inUse": true }] },
+    { "ports": [{ "kind": "headsetMic" }], "out": "headsetMic", "in": 0, "list": [{ "way": "speaker" }, { "way": "wired", "inUse": true }] },
+    { "ports": [], "out": "headphones", "list": [{ "way": "speaker" }, { "way": "wired", "inUse": true }] },
+    { "ports": [{ "kind": "bluetooth", "name": "Pods" }], "out": "bluetooth", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Pods", "inUse": true }] },
+    { "ports": [{ "kind": "bluetooth", "name": "Pods" }], "out": "speaker", "list": [{ "way": "speaker", "inUse": true }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Pods" }] },
+    { "ports": [], "out": "bluetoothA2DP", "name": "Boom", "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "bluetooth", "name": "Boom", "inUse": true }] },
+    { "ports": [{ "kind": "usb", "name": "USB Audio" }], "out": "usb", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "USB Audio", "inUse": true }] },
+    { "ports": [{ "kind": "car", "name": "CarPlay" }], "out": "car", "in": 0, "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "CarPlay", "inUse": true }] },
+    { "ports": [], "out": "airPlay", "name": "Den", "list": [{ "way": "speaker" }, { "way": "earpiece" }, { "way": "other", "name": "Den", "inUse": true }] }
+  ],
+  "systemMuted": [
+    { "dock": { "mic": "On" }, "muted": false },
+    { "dock": { "mic": "Muted" }, "muted": true },
+    { "dock": { "mic": "Off" }, "muted": true },
+    { "dock": { "mic": "MutedByModerator" }, "muted": true },
+    { "dock": { "mic": "On", "deafened": true }, "muted": true },
+    { "dock": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "muted": true }
+  ],
+  "told": [
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "mira", "sam"] }, "told": [{ "joined": "sam" }] },
+    { "before": { "people": ["you", "mira", "sam"] }, "after": { "people": ["you", "sam"] }, "told": [{ "left": "mira" }] },
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "sam", "lin"] }, "told": [{ "joined": "sam" }, { "joined": "lin" }, { "left": "mira" }] },
+    { "before": { "people": ["you", "mira", "sam", "lin", "kari"] }, "after": { "people": ["you", "mira", "sam", "lin", "kari", "tor"] }, "told": [] },
+    { "before": { "people": ["you", "mira", "sam", "lin", "kari", "tor"] }, "after": { "people": ["you", "mira", "sam", "lin", "kari"] }, "told": [] },
+    { "before": { "people": ["mira"] }, "after": { "people": ["you", "mira"] }, "told": [] },
+    { "before": { "people": ["you", "mira"], "cannotTell": true }, "after": { "people": ["you", "mira", "sam"] }, "told": [] },
+    { "before": { "people": ["you", "mira"] }, "after": { "people": ["you", "mira", "sam"], "cannotTell": true }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Muted" }, "told": [{ "microphone": "muted" }] },
+    { "before": { "people": ["you"], "mic": "Muted" }, "after": { "people": ["you"], "mic": "On" }, "told": [{ "microphone": "on" }] },
+    { "before": { "people": ["you"], "mic": "Muted", "cannotTell": true }, "after": { "people": ["you"], "mic": "On", "cannotTell": true }, "told": [{ "microphone": "on" }] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Off" }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "Muted", "banner": "MicrophoneBlocked" }, "told": [] },
+    { "before": { "people": ["you"], "mic": "On" }, "after": { "people": ["you"], "mic": "MutedByModerator" }, "told": [] }
+  ],
+  "press": {
+    "note": [
+      "press: what the dock's buttons send when presses, rooms and answers interleave. The dock starts with no room; steps in order.",
+      "room: the engine's room as a page reads it now (also how a change made outside the dock, by the system's call or its notification, arrives). A field not named: mic On, false.",
+      "press: the microphone or headset button, and the one engine call it sends: {mute: on} is voiceMute, {deafen: on} is voiceDeafen, null is nothing. shows (on every step): the dock drawn after it. It is the pressed dock while a press is unanswered, and the last room's once every press is answered. A pressed deafen is drawn with the microphone Muted, as the room will have it; a button the room says is not the person's to switch is drawn as the room has it.",
+      "answered: every call sent so far has returned; a room read after that shows what the engine took.",
+      "The rule: what the presses leave is kept until a room would answer both buttons the same, or a room read after the presses were answered comes; a press is read from it while it is kept and a press is still unanswered, else from the last room."
+    ],
+    "cases": [
+      { "name": "a second press before the room shows the first turns it around", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "microphone", "sends": { "mute": false }, "shows": { "mic": "On", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "press": "headset", "sends": { "deafen": false }, "shows": { "mic": "On", "deafened": false } }] },
+      { "name": "once the room shows a press, the next is read off the room", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "room": { "mic": "Muted" }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "microphone", "sends": { "mute": false }, "shows": { "mic": "On", "deafened": false } }] },
+      { "name": "a room read before the press was answered does not undo it", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "room": { "mic": "On" }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "microphone", "sends": { "mute": false }, "shows": { "mic": "On", "deafened": false } }] },
+      { "name": "once the press is answered, a tap before the next room read follows the dock drawn", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "answered": true, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "answered": true, "shows": { "mic": "On", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }] },
+      { "name": "an answered press the engine did not take is forgotten with the next room", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "answered": true, "shows": { "mic": "On", "deafened": false } }, { "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }] },
+      { "name": "deafened from an open microphone, then unmuted outside the dock: the next press mutes", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "Muted", "deafened": true }, "shows": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }] },
+      { "name": "the same, with the press answered first", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "answered": true, "shows": { "mic": "On", "deafened": false } }, { "room": { "mic": "Muted", "deafened": true }, "shows": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }] },
+      { "name": "muted, then unmuted outside the dock: the next press mutes", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "room": { "mic": "Muted" }, "shows": { "mic": "Muted", "deafened": false } }, { "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }] },
+      { "name": "deafened and then the microphone, before the room shows either: it asks to unmute", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "press": "microphone", "sends": { "mute": false }, "shows": { "mic": "On", "deafened": false } }] },
+      { "name": "a deafen from a muted microphone, then back", "steps": [{ "room": { "mic": "Muted" }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Muted", "deafened": true } }, { "room": { "mic": "Muted", "deafened": true }, "shows": { "mic": "Muted", "deafened": true } }, { "press": "headset", "sends": { "deafen": false }, "shows": { "mic": "Muted", "deafened": false } }] },
+      { "name": "a moderator's mute asks nothing, and once lifted the dock is read anew", "steps": [{ "room": { "mic": "On" }, "shows": { "mic": "On", "deafened": false } }, { "press": "microphone", "sends": { "mute": true }, "shows": { "mic": "Muted", "deafened": false } }, { "room": { "mic": "MutedByModerator" }, "shows": { "mic": "MutedByModerator", "deafened": false } }, { "press": "microphone", "sends": null, "shows": { "mic": "MutedByModerator", "deafened": false } }, { "answered": true, "shows": { "mic": "MutedByModerator", "deafened": false } }, { "room": { "mic": "Muted" }, "shows": { "mic": "Muted", "deafened": false } }, { "press": "microphone", "sends": { "mute": false }, "shows": { "mic": "On", "deafened": false } }] },
+      { "name": "a moderator's deafen asks nothing of either button", "steps": [{ "room": { "mic": "Muted", "deafened": true, "deafenedByModerator": true }, "shows": { "mic": "Muted", "deafened": true } }, { "press": "microphone", "sends": null, "shows": { "mic": "Muted", "deafened": true } }, { "press": "headset", "sends": null, "shows": { "mic": "Muted", "deafened": true } }] },
+      { "name": "no microphone: only the headset is the person's", "steps": [{ "room": { "mic": "Off" }, "shows": { "mic": "Off", "deafened": false } }, { "press": "microphone", "sends": null, "shows": { "mic": "Off", "deafened": false } }, { "press": "headset", "sends": { "deafen": true }, "shows": { "mic": "Off", "deafened": true } }] }
+    ]
+  },
+  "sequence": {
+    "note": [
+      "sequence: switching rooms while the engine is slow. A join under way stays under way until 'answers' (ok, or fails: the engine refuses it, and may leave an earlier room's call running). A join asked after a leave of it answers as a cancelled one.",
+      "join: the person presses Join on that room. leave: Leave. hold: the system holds (true) or releases (false) the call, as for a carrier call.",
+      "told: by now the engine has been told (hold: voiceInterrupted(true); release: voiceInterrupted(false)), while whatever is under way still is.",
+      "at the end. joins: the rooms the engine was asked to join, in order, and no others. left: the last thing asked of the call is a leave. live: the system's call goes on. held and micOpen: the engine's hold and its microphone.",
+      "Where a join or move failed and nobody pressed Leave, and the call ends: the engine is asked to leave before the system is told that its call ended.",
+      "join with leave: Leave lands on that join's way to the engine. beforeAsked: while the telling before it is under way, before the engine is asked to join. asAsked: as the engine is asked, before it has taken the join up (it then goes through).",
+      "press: the dock's microphone or headset button, from the dock as it is drawn for the room the engine has then. slow: the call it sends does not return (a system's round trip) until returns; until then no press counts as answered.",
+      "at the end, where a case says it. joinsAtMost: the engine was asked to join these rooms or a first part of them. inRoom: whether the engine is in a room. sent: the press calls in the order the engine got them. deafened: the engine's deafen."
+    ],
+    "cases": [
+      { "name": "a room pressed during a join, then leave: it is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a room pressed during a join that fails is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "answers": "fails" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "two rooms pressed, then leave: neither is joined", "events": [{ "join": "a" }, { "join": "b" }, { "join": "c" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "of two rooms pressed during a join only the last is joined", "events": [{ "join": "a" }, { "join": "b" }, { "join": "c" }, { "answers": "ok" }, { "answers": "ok" }], "end": { "joins": ["a", "c"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "a first join that fails leaves", "events": [{ "join": "a" }, { "answers": "fails" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a move that fails leaves: the room before is not left running", "events": [{ "join": "a" }, { "answers": "ok" }, { "join": "b" }, { "answers": "fails" }], "end": { "joins": ["a", "b"], "left": true, "live": false, "held": false, "micOpen": false } },
+      { "name": "a move while held stays held", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "told": "hold" }, { "join": "b" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a hold during the first join is told at once", "events": [{ "join": "a" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a hold during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "join": "b" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "a release during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "join": "b" }, { "hold": false }, { "told": "release" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "pressed away and back during a join: the room is joined once", "events": [{ "join": "a" }, { "join": "b" }, { "join": "a" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "pressed away and back while held: the room is joined once", "events": [{ "join": "a" }, { "hold": true }, { "told": "hold" }, { "join": "b" }, { "join": "a" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "leave before the engine is asked to join", "events": [{ "join": "a", "leave": "beforeAsked" }], "end": { "joinsAtMost": ["a"], "left": true, "live": false, "inRoom": false, "held": false, "micOpen": false } },
+      { "name": "leave as the engine is asked to join: the join is left at once", "events": [{ "join": "a", "leave": "asAsked" }, { "answers": "ok" }], "end": { "joinsAtMost": ["a"], "left": true, "live": false, "inRoom": false, "held": false, "micOpen": false } },
+      { "name": "a press while the one before it is under way: sent in order, deafened in the end", "events": [{ "join": "a" }, { "answers": "ok" }, { "press": "headset" }, { "press": "microphone", "slow": true }, { "press": "headset" }, { "returns": true }], "end": { "joins": ["a"], "left": false, "live": true, "held": false, "micOpen": false, "deafened": true, "sent": [{ "deafen": true }, { "mute": false }, { "deafen": true }] } }
+    ]
+  }
+}

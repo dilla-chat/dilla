@@ -11,8 +11,8 @@
 //! Every mode takes and gives 10 ms of 48 kHz mono 16-bit samples ([`FRAME_SAMPLES`]), the frame
 //! LiveKit's audio source takes.
 
-use deep_filter_rt::tract::DfTract;
 use livekit::webrtc::native::apm::AudioProcessingModule;
+#[cfg(feature = "enhanced-noise")]
 use ndarray::Array2;
 
 use crate::MediaError;
@@ -45,14 +45,22 @@ impl NoiseMode {
     }
 }
 
+/// The loaded enhanced model.
+#[cfg(feature = "enhanced-noise")]
+pub use deep_filter_rt::tract::DfTract as EnhancedModel;
+/// Without the `enhanced-noise` feature there is no model: none can be made.
+#[cfg(not(feature = "enhanced-noise"))]
+pub enum EnhancedModel {}
+
 /// Loads the enhanced model. The shipping loader is [`embedded_model`]; a test (or a build without
 /// the weights) gives one that fails, and the microphone falls back to `Standard` visibly
 /// ([`crate::MediaEvent::EnhancedUnavailable`]).
-pub type ModelLoader = std::sync::Arc<dyn Fn() -> Result<DfTract, MediaError> + Send + Sync>;
+pub type ModelLoader = std::sync::Arc<dyn Fn() -> Result<EnhancedModel, MediaError> + Send + Sync>;
 
 /// DeepFilterNet3 with the weights embedded in `deep-filter-rt`.
-pub fn embedded_model() -> Result<DfTract, MediaError> {
-    let mut model = std::panic::catch_unwind(DfTract::default)
+#[cfg(feature = "enhanced-noise")]
+pub fn embedded_model() -> Result<EnhancedModel, MediaError> {
+    let mut model = std::panic::catch_unwind(EnhancedModel::default)
         .map_err(|_| MediaError::Audio("the DeepFilterNet3 model did not load".into()))?;
     // The runtime leaves the second stage out where it takes the noise for low (over 20 dB), to save time. The model was
     // never taught that: in its training the second stage always replaced all below 4.8 kHz, so the first stage's gains
@@ -61,11 +69,20 @@ pub fn embedded_model() -> Result<DfTract, MediaError> {
     Ok(model)
 }
 
+/// This build has no enhanced model (no `enhanced-noise` feature).
+#[cfg(not(feature = "enhanced-noise"))]
+pub fn embedded_model() -> Result<EnhancedModel, MediaError> {
+    Err(MediaError::Audio(
+        "this build has no DeepFilterNet3 model".into(),
+    ))
+}
+
 enum Engine {
     Off,
     Standard(AudioProcessingModule),
+    #[cfg(feature = "enhanced-noise")]
     Enhanced {
-        df: Box<DfTract>,
+        df: Box<EnhancedModel>,
         input: Array2<f32>,
         output: Array2<f32>,
     },
@@ -92,7 +109,8 @@ impl NoiseProcessor {
 
     /// The enhanced processor around an already loaded model (the capture chain loads it through
     /// its [`ModelLoader`], so a missing model is a visible fallback, not a failure).
-    pub fn enhanced_from(df: DfTract) -> Result<Self, MediaError> {
+    #[cfg(feature = "enhanced-noise")]
+    pub fn enhanced_from(df: EnhancedModel) -> Result<Self, MediaError> {
         if df.sr != RATE as usize || df.hop_size != FRAME_SAMPLES || df.ch != 1 {
             return Err(MediaError::Audio(format!(
                 "DeepFilterNet3 runs at {} Hz, {} samples, {} channels",
@@ -107,6 +125,12 @@ impl NoiseProcessor {
                 df: Box::new(df),
             },
         })
+    }
+
+    /// No build without the `enhanced-noise` feature has a model to hand in.
+    #[cfg(not(feature = "enhanced-noise"))]
+    pub fn enhanced_from(model: EnhancedModel) -> Result<Self, MediaError> {
+        match model {}
     }
 
     pub fn mode(&self) -> NoiseMode {
@@ -129,6 +153,7 @@ impl NoiseProcessor {
             Engine::Standard(apm) => apm
                 .process_stream(frame, RATE as i32, 1)
                 .map_err(|e| MediaError::Audio(e.message)),
+            #[cfg(feature = "enhanced-noise")]
             Engine::Enhanced { df, input, output } => {
                 for (d, s) in input.iter_mut().zip(frame.iter()) {
                     *d = f32::from(*s) / 32768.0;
@@ -162,6 +187,7 @@ mod tests {
     }
 
     /// A voice in a quiet room, with the noise 20 dB under it, comes through at its own level and does not jump.
+    #[cfg(feature = "enhanced-noise")]
     #[test]
     fn enhanced_keeps_a_voice_steady_in_a_little_noise() {
         // DeepFilterNet3's delay.

@@ -8,7 +8,7 @@ struct DmsScreen: View {
   let send: (DmsAction) -> Void
 
   var body: some View {
-    page.withSheet(isOpen: state.sheet != nil, kind: state.sheet?.kind ?? 0, onClose: { send(.closeSheet) }) {
+    page.magicTapMutes(state.callBar) { send(.toggleMute) }.withSheet(isOpen: state.sheet != nil, kind: state.sheet?.kind ?? 0, onClose: { send(.closeSheet) }) {
       if let sheet = state.sheet { DmSheetView(sheet: sheet, send: send) }
     }
   }

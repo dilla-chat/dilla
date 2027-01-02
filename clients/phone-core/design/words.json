@@ -531,6 +531,7 @@
     "dm_call.to_the_conversation_with_name": { "text": "To the conversation with {name}. The call goes on", "where": "Call" },
     "dm_call.you_hear_no_ringing_tone": { "text": "You hear no ringing tone. {name}’s devices are ringing.", "where": "Call" },
     "callsystem.end_the_call": { "text": "End the call", "where": "CallSystem" },
+    "callsystem.dilla_voice": { "text": "Dilla voice", "where": "CallSystem" },
     "room_chat_after.chat_of_room": { "text": "Chat of {room}", "where": "RoomWide" },
     "room_chat_after.chat_of_room_n_new": { "text": "Chat of {room}, {n} new", "where": "RoomWide" },
     "room_chat_after.open_the_chat_of_room": { "text": "Open the chat of {room}", "where": "VoiceRoom" },

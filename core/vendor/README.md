@@ -105,7 +105,9 @@ livekit 0.11.0 (Task 3 of the GPUI GUI-gaps plan, 2026-11-19) by applying upstre
 0.3.54 diff over the patched copy: `KeyProvider` refuses an out-of-range key index and clamps
 `key_ring_size` (`include/livekit/frame_cryptor.h`, `src/frame_cryptor.{cpp,rs}`), plus the version
 and changelog. It touches none of the dilla changes below and names the same `webrtc-sys-build
-0.3.21`, so the prebuilt libwebrtc is the same archive.
+0.3.21`, so the prebuilt libwebrtc is the same archive. `Cargo.toml` asks for it exactly
+(`=0.3.21`, DILLA PATCH), and `clients/phone-engine`, a workspace of its own, patches these copies too
+(`scripts/check-phone-engine-patches.mjs`).
 
 Patched into the root workspace (`[patch.crates-io]` in `Cargo.toml`, Task 11) for `dilla-media`,
 which installs its hook (`dilla_media::transform::Router`) before the process's first
@@ -302,7 +304,8 @@ Apache-2.0. The published copy is the first commit that adds it (`vendor: liveki
 published`): the published crate minus its `Cargo.lock`, so the diff of that commit's successor
 shows the whole patch. Patched into the root workspace (`[patch.crates-io]`, 2026-11-22).
 
-Three changes.
+Three changes, and one unused import removed (`src/room/track/remote_audio_track.rs`, `DILLA PATCH`:
+`AudioTrackFeature`, which warned in every build of the path dependency).
 
 The first change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
 negotiation stops. dillad's SFU asks for fast publish, and `execute_negotiation_with_retry` sends the

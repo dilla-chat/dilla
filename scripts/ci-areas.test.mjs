@@ -76,18 +76,29 @@ test('a phone file runs the mobile area alone', () => {
   }
 });
 
+// The one-call-driver guard runs in desktop-gpui.yml's gpui job and mobile.yml's engine job: a change to it runs both.
+test('the one-call-driver check runs the desktop and the mobile areas', () => {
+  for (const file of ['scripts/check-one-call-driver.mjs', 'scripts/check-one-call-driver.test.mjs']) {
+    assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
+    assert.ok(jobRuns('mobile', 'engine', areasFor([file])), file);
+  }
+});
+
 // mobile.yml's Android job: run by a phone file, and skipped (so mobile-ok passes with it skipped) when no phone file changed.
 test('the Android job runs for a phone file and is skipped for any other change', () => {
   const mobileJobs = (files) => Object.keys(JOB_GATES.mobile).filter((job) => jobRuns('mobile', job, areasFor(files)));
   for (const file of ['clients/android/app/src/main/kotlin/x.kt', 'clients/phone-engine/src/engine.rs', 'clients/phone-core/design/words.json', 'clients/ios/x.swift']) {
     assert.ok(mobileJobs([file]).includes('android') && mobileJobs([file]).includes('engine'), file);
+    // And the iOS job on its Mac, for a phone file alone: the list below keeps it off for what the engine builds from.
+    assert.ok(mobileJobs([file]).includes('ios'), file);
   }
   for (const file of ['internal/api/messages.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-bot-core/src/main.rs', 'README.md', 'docs/user/x.md']) {
     assert.deepEqual(mobileJobs([file]), [], file);
   }
   // What the engine builds from outside the phones' folders runs the Android job and the engine's own checks, never the phones'
   // design job.
-  for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml']) {
+  for (const file of ['clients/desktop/dilla-client/src/tls.rs', 'clients/desktop/dilla-emoji/src/lib.rs', 'core/dilla-core/src/lib.rs', 'core/vendor/libsqlite3-sys/build.rs', 'rust-toolchain.toml',
+    'clients/desktop/dilla-media/src/lib.rs', 'clients/desktop/dilla-call-session/src/session.rs', 'core/vendor/webrtc-sys/build.rs', 'core/vendor/libwebrtc/src/lib.rs', 'core/vendor/livekit/src/lib.rs', 'core/vendor/cpal/src/lib.rs', '.cargo/config.toml', 'deny.toml']) {
     assert.ok(areasFor([file])['phone-engine'], file);
     assert.equal(areasFor([file]).mobile, false, file);
     assert.deepEqual(mobileJobs([file]), ['android', 'engine'], file);
@@ -136,7 +147,9 @@ test('a desktop-only PR runs no server job', () => {
   assert.deepEqual(ranJobs('desktop-gpui', outputs).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
   // The experiments are desktop too.
   for (const file of ['experiments/gpui-pixel-proof/src/main.rs', 'clients/desktop/dilla-media/src/x.rs']) {
-    assert.deepEqual(areasFor([file]), out(['desktop']), file);
+    // The phones' engine builds from dilla-media too (voice).
+    const engine = file.startsWith('clients/desktop/dilla-media/') ? ['phone-engine'] : [];
+    assert.deepEqual(areasFor([file]), out(['desktop', ...engine]), file);
     assert.deepEqual(ranJobs('server', areasFor([file])), [], file);
   }
 });
@@ -364,7 +377,7 @@ test('a server-only PR turns no desktop area on except through shared', () => {
 
 test('a shared change runs both products', () => {
   for (const file of ['core/dilla-core/src/lib.rs', 'Cargo.lock', 'testkit/src/main.rs', 'protocol/vectors/groups.json', 'deny.toml', 'packages/protocol-vectors/src/x.ts']) {
-    const engine = file.startsWith('core/dilla-core/') ? ['phone-engine'] : [];
+    const engine = file.startsWith('core/dilla-core/') || file === 'deny.toml' ? ['phone-engine'] : [];
     assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', ...engine, ...(file === 'Cargo.lock' ? ['lock'] : [])]), file);
     for (const job of ['vectors', 'deny', 'go', 'rust-native']) assert.ok(jobRuns('server', job, areasFor([file])), `${file}: ${job}`);
   }
@@ -417,8 +430,8 @@ test('a change to the sign run\'s watchdog or to the starved re-run runs server-
 });
 
 test('a mixed change is the union of its files, and docs files add nothing', () => {
-  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop']));
-  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop']));
+  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop', 'phone-engine']));
+  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop', 'phone-engine']));
   assert.deepEqual(areasFor(['deploy/install.sh']), out(['server']));
 });
 

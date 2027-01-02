@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
@@ -192,8 +193,9 @@ private fun CallDock(dock: DockState, ending: Boolean, micMissing: Boolean, send
                 Mic.Muted -> Triple(Words.voiceRoomUnmute(), Words.voiceRoomUnmute(), DiscLook.Off)
                 else -> Triple(Words.voiceRoomMicOff(), Words.voiceRoomMicOff(), DiscLook.Off)
             }
+            val micState = when (dock.mic) { Mic.On -> Words.s48CallMicrophoneOn(); Mic.Muted -> Words.voiceRoomMuted(); else -> null }
             // Without a microphone it is no button: it says what the banner says.
-            WideButton(if (dock.mic == Mic.On) Icons.microphone else Icons.microphoneOff, micWord, if (micMissing) Words.voiceMicMissing() else micName, micLook, Modifier.weight(1f), enabled = !micMissing) {
+            WideButton(if (dock.mic == Mic.On) Icons.microphone else Icons.microphoneOff, micWord, if (micMissing) Words.voiceMicMissing() else micName, micLook, Modifier.weight(1f), enabled = !micMissing, state = micState) {
                 onDock(when (dock.mic) { Mic.On -> DockAction.Mute; Mic.Muted -> DockAction.Unmute; else -> DockAction.WhyMicOff })
             }
             val (word, icon) = outputOf(dock.output)
@@ -218,11 +220,12 @@ private fun outputOf(output: OutputKind): Pair<String, Int> = when (output) {
     OutputKind.Speaker -> Words.voiceRoomSpeaker() to Icons.speaker
     OutputKind.Earpiece -> Words.voiceRoomEarpiece() to Icons.call
     OutputKind.Bluetooth, OutputKind.Wired -> Words.voiceRoomHeadset() to Icons.headset
+    OutputKind.Other -> Words.voiceRoomSoundOutput() to Icons.speaker
 }
 
 /** A button of the dock with the largest letters: its sign and its word side by side, in a box of its own. */
 @Composable
-private fun WideButton(icon: Int, word: String, name: String, look: DiscLook, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+private fun WideButton(icon: Int, word: String, name: String, look: DiscLook, modifier: Modifier, enabled: Boolean = true, state: String? = null, onClick: () -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     val (ground, edge, ink) = when (look) {
         DiscLook.Rest -> Triple(Colors.surfaceHigh, Dilla.colors.controlEdgeRaised, Colors.text)
@@ -231,7 +234,7 @@ private fun WideButton(icon: Int, word: String, name: String, look: DiscLook, mo
     }
     Row(
         modifier.fillMaxHeight().heightIn(min = Sizes.touchTarget).background(ground, shape).border(1.dp, edge, shape).clickable(null, Touch.raised(Sizes.radiusCard), enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { spokenName = name }.padding(horizontal = Sizes.rowGap, vertical = Sizes.rowGap),
+            .semantics { spokenName = name; if (state != null) stateDescription = state }.padding(horizontal = Sizes.rowGap, vertical = Sizes.rowGap),
         Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
     ) {
         Sign(icon, Sizes.largestRowSign, ink)

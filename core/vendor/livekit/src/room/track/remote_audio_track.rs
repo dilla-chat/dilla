@@ -15,7 +15,8 @@
 use std::{fmt::Debug, sync::Arc};
 
 use libwebrtc::{prelude::*, stats::RtcStats};
-use livekit_protocol::{self as proto, AudioTrackFeature};
+// DILLA PATCH: the published import of `AudioTrackFeature` is unused and warned in every build.
+use livekit_protocol as proto;
 
 use super::{remote_track, TrackInner};
 use crate::prelude::*;

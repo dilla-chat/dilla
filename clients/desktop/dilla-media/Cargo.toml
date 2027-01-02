@@ -11,6 +11,16 @@ publish = false
 workspace = true
 
 [features]
+default = ["share", "app-audio", "enhanced-noise"]
+# The real share sources (screens, windows, the camera; `sources`). The desktop's; the phones build without it. With
+# `app-audio`: a shared window's sound is found from its owner, and Dilla's own process tree is left out of the list.
+share = ["app-audio"]
+# One application's sound, captured and published (`app_audio`). The desktop's; the phones build without it.
+app-audio = []
+# DeepFilterNet3 (`NoiseMode::Enhanced`) with its embedded model, about 9 MB per ABI: a feature so a build's size can
+# be chosen. The phones include it (phone voice plan, owner 2027-01-01). Without it Enhanced runs as Standard, said by
+# `MediaEvent::EnhancedUnavailable`.
+enhanced-noise = ["dep:deep-filter-rt", "dep:ndarray"]
 # The recording `PlayoutSink` (`PlayoutSink::recording`, soundboard Task 9): a working sink that also logs every call, for
 # dilla-desktop's soundboard tests, and `Router::live_stats`, the current call's counters. Never in a shipping build.
 testing = []
@@ -37,8 +47,8 @@ thiserror = "2"
 zeroize = "1"
 # The enhanced noise mode: DeepFilterNet3 (MIT OR Apache-2.0, model embedded; NOTICE.md of the
 # crate: the weights are licensed like the code since upstream 7b14b89), on tract, pure Rust.
-deep-filter-rt = "=0.2.1"
-ndarray = "0.17"
+deep-filter-rt = { version = "=0.2.1", optional = true }
+ndarray = { version = "0.17", optional = true }
 # Voice activity's voice probability (gpui13 Task 7): RNNoise as the web client ran it (rnnoise-worklet.ts), through
 # its pure-Rust port (BSD-3-Clause, model embedded, 48 kHz 480-sample frames). Without its command-line features.
 nnnoiseless = { version = "=0.5.2", default-features = false }

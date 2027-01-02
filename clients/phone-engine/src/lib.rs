@@ -2,11 +2,17 @@
 //! SURFACE.md. Everything is synchronous and blocks for its answer, each call with its own time limit; state is pulled by
 //! one loop per client (`PhoneClient::next_change`), never pushed; errors carry a code and nothing else.
 
+#[cfg(target_os = "android")]
+mod android;
 mod changes;
 mod client;
 mod engine;
+#[cfg(all(feature = "voice", feature = "testing"))]
+pub mod silent_audio;
 mod slot;
 mod views;
+#[cfg(feature = "voice")]
+mod voice;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +23,8 @@ use zeroize::Zeroizing;
 pub use client::PhoneClient;
 pub use engine::{Engine, Enrolled, InstanceRow, Owed, SignInFlow};
 pub use views::*;
+#[cfg(feature = "voice")]
+pub use voice::*;
 
 uniffi::setup_scaffolding!();
 
@@ -129,6 +137,23 @@ pub(crate) fn client_code(code: &str) -> String {
         format!("E_{}", code.to_ascii_uppercase())
     }
 }
+
+/// A build with the test hooks says so (scripts/check-engine-so.sh refuses a phone library that exports it): this crate's
+/// `testing` feature is on. Never called.
+#[cfg(feature = "testing")]
+#[unsafe(no_mangle)]
+pub extern "C" fn dilla_testing_build_phone_engine() {}
+
+/// The same in an iPhone app, which links with dead-stripping and exports nothing, so the marker above is gone from it: a string in
+/// a section Apple's linker keeps whatever refers to it (`no_dead_strip`). clients/ios/scripts/check-release.sh refuses an app
+/// that holds it (R1's M3).
+#[cfg(feature = "testing")]
+#[used]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__dilla_testing,regular,no_dead_strip")
+)]
+static TESTING_BUILD_KEPT: [u8; 40] = *b"DILLA_TESTING_BUILD phone-engine testing";
 
 #[cfg(test)]
 mod tests {

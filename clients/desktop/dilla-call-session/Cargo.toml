@@ -1,0 +1,50 @@
+[package]
+name = "dilla-call-session"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The one call driver every dilla client runs: epochs into the media, the microphone's switches, who speaks, the join's end"
+
+[lints]
+workspace = true
+
+[features]
+# The camera and screen shares, their application sound and the video frames (dilla-desktop turns it on; the phones not).
+share = ["dilla-media/share"]
+# The soundboard's sounds and the About theme in the call's speaker mix (dilla-desktop; not the phones).
+sounds = []
+# Test hooks of CallSession (hold_pickup, mic_switch, recording sessions). Never in a shipping build.
+test-hooks = []
+# CallSession::hold_microphone and the recording PlayoutSink (dilla-media's testing). Never in a shipping build.
+testing = ["dilla-media/testing"]
+
+# The phone voice plan, section 2: moved (not copied) out of dilla-desktop's screens/voice/session.rs; the phones' engine
+# takes it as a path dependency. scripts/check-one-call-driver.mjs keeps it the only copy.
+[dependencies]
+dilla-client = { path = "../dilla-client" }
+# No default features: the phones choose (`share` above turns on the desktop's; `enhanced-noise` is the app's choice).
+dilla-media = { path = "../dilla-media", default-features = false }
+# All already in the lock (dilla-desktop and dilla-media use the same).
+tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros", "time"] }
+zeroize = "1"
+log = "0.4"
+
+[dev-dependencies]
+# The tests run the desktop's media, every default feature on.
+dilla-media = { path = "../dilla-media" }
+# The crate's own tests run with every feature (as dilla-desktop's do through its dependency on itself); the library
+# itself builds with none (the phones' build), which `cargo clippy -p dilla-call-session --lib` checks.
+dilla-call-session = { path = ".", features = ["share", "sounds", "test-hooks", "testing"] }
+# a_mute_pressed_as_the_call_starts_is_heard_before_the_joins_first_wait runs the follower on a two-thread runtime.
+tokio = { version = "1", features = ["rt-multi-thread", "time", "test-util"] }
+# tests/phone_call.rs: a real dillad (dilla-client's call_world, as dilla-media's and dilla-desktop's call tests use it).
+# All already in the lock.
+dilla-client = { path = "../dilla-client", features = ["testing-host"] }
+dilla-core = { path = "../../../core/dilla-core" }
+dilla-testkit = { path = "../../../testkit" }
+serde_json = "1.0.151"
+hmac = "0.13"
+sha1 = "0.11"

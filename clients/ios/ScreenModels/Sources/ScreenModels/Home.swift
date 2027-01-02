@@ -208,6 +208,8 @@ public struct HomeState: Equatable, Sendable, Discreet {
   public var connection: ConnectionLine?
   public var rows: HomeRows
   public var callBar: CallBar?
+  /// The call of a voice channel ended while the person was elsewhere: in the bar's place until Rejoin or another call.
+  public var callLost: CallLost?
   public var tabs: TabMarks
   public var notice: HomeNotice?
   /// How much of the history is there. Once all of it is, the view-model takes this away after a moment.
@@ -224,13 +226,14 @@ public struct HomeState: Equatable, Sendable, Discreet {
   public var sheet: HomeSheet?
 
   public init(
-    server: ServerHead?, connection: ConnectionLine? = nil, rows: HomeRows, callBar: CallBar? = nil, tabs: TabMarks = TabMarks(), notice: HomeNotice? = nil, restored: Progress? = nil, hasGaps: Bool = false,
+    server: ServerHead?, connection: ConnectionLine? = nil, rows: HomeRows, callBar: CallBar? = nil, callLost: CallLost? = nil, tabs: TabMarks = TabMarks(), notice: HomeNotice? = nil, restored: Progress? = nil, hasGaps: Bool = false,
     noArchive: Bool = false, removedFrom: String? = nil, servers: ServersState? = nil, sheet: HomeSheet? = nil
   ) {
     self.server = server
     self.connection = connection
     self.rows = rows
     self.callBar = callBar
+    self.callLost = callLost
     self.tabs = tabs
     self.notice = notice
     self.restored = restored
@@ -276,6 +279,8 @@ public enum HomeAction: Equatable, Sendable {
   case openCall
   case toggleMute
   case leaveCall
+  /// The lost call's way back.
+  case rejoin
   case tab(HomeTab)
   /// By an invite.
   case joinServer
@@ -283,3 +288,11 @@ public enum HomeAction: Equatable, Sendable {
 }
 
 public enum TabsAction: Equatable, Sendable { case tab(HomeTab) }
+
+/// A voice channel's call that ended while the person was elsewhere. `dropped`: the connection was lost, the one end that offers Rejoin;
+/// any other is said neutrally.
+public struct CallLost: Equatable, Sendable, Discreet {
+  public let room: String
+  public let dropped: Bool
+  public init(room: String, dropped: Bool) { (self.room, self.dropped) = (room.plain, dropped) }
+}

@@ -200,8 +200,8 @@ internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, const
 
 /** A drawn sign that is a button: [name] is what it is called. The finger gets 48, whatever [content] draws. */
 @Composable
-internal fun SignButton(name: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) = Box(
-    modifier.size(Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onClick).semantics { spokenName = name },
+internal fun SignButton(name: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable () -> Unit) = Box(
+    modifier.size(Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = onClick).semantics { spokenName = name },
     Alignment.Center,
 ) { content() }
 

@@ -37,6 +37,15 @@ import XCTest
   }
 
   /// The app follows the phone's text size: at the smallest, the start page's words are smaller than at the normal size.
+  /// The voice engine's LiveKit runtime comes up in the app as it is linked: its video encoder factory answers, where an
+  /// app linked without libwebrtc's Objective-C categories aborts with an "unrecognized selector" (task I1). No network.
+  func testTheVoiceFactoryComesUpInTheAppAsLinked() throws {
+    app.launchArguments = ["-voiceFactoryCheck", "-asNew", "-standIn"]
+    app.launch()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "the app is gone: the factory aborted")
+    XCTAssertTrue(app.buttons.firstMatch.waitForExistence(timeout: 30), "the app shows its first page after the check")
+  }
+
   func testTheAppFollowsThePhonesTextSize() throws {
     func connectHeight(_ size: String) -> CGFloat {
       app.launchArguments = ["-asNew", "-standIn", "-UIPreferredContentSizeCategoryName", size]
@@ -56,6 +65,85 @@ import XCTest
   private func type(_ text: String, into field: XCUIElement) {
     tap(field)
     app.typeText(text) // to what has the keyboard: a field drawn by itself may stand over the one that takes the letters
+  }
+
+  /// Typing the address leaves Connect in sight above the keyboard, on the smallest phone too (an iPhone SE): one taps it
+  /// without first putting the keyboard away.
+  func testConnectStandsAboveTheKeyboard() throws {
+    app.launchArguments = ["-asNew", "-standIn"]
+    app.launch()
+    let field = app.textFields["Instance address"]
+    XCTAssertTrue(field.waitForExistence(timeout: time))
+    field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    app.typeText("chat.midgard.example")
+    let keys = app.keyboards.firstMatch
+    XCTAssertTrue(keys.waitForExistence(timeout: time), "the keyboard")
+    let connect = app.buttons["Connect"]
+    let top = keys.keys.allElementsBoundByIndex.map(\.frame.minY).min() ?? keys.frame.minY
+    XCTAssertLessThanOrEqual(connect.frame.maxY, top, "Connect \(connect.frame) is under the keys from \(top)")
+    XCTAssertGreaterThanOrEqual(field.frame.minY, app.windows.firstMatch.frame.minY, "the field stays in sight")
+  }
+
+  /// A voice call through the pages and the stand-in: the channel before joining, the room with Mira speaking, the microphone off and
+  /// on, the room's audit, and Leave back to Home with no call. The simulator never activates CallKit's audio session, so the call
+  /// goes the way of a storefront without CallKit (its own setting, in the arguments' defaults); CallKit's side is CallTests'.
+  func testAVoiceCallIsJoinedMutedAndLeft() throws {
+    app.launchArguments = ["-asNew", "-standIn", "-standInVoice", "-voice.storefrontHasNoCallKit", "YES"]
+    app.launch()
+    type("chat.midgard.example", into: app.textFields["Instance address"])
+    tap(app.buttons["Connect"])
+    type("ada", into: app.textFields["Username"])
+    type("correct-horse-battery\n", into: app.secureTextFields["Password"])
+    declineToKeepThePassword()
+    type("902715", into: app.textFields["Six-digit code"])
+    tap(app.buttons["Verify"])
+    type("0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK", into: app.textFields["Recovery key"])
+    tap(app.buttons["Add device"])
+    tap(button("Open Dilla"))
+
+    tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lounge'")).firstMatch)
+    tap(app.buttons["Join voice"])
+    allowTheMicrophone()
+    XCTAssertNotNil(inSight("Mute"), "the room")
+    let mira = app.buttons.matching(NSPredicate(format: "label == 'Mira' AND value == 'speaking'")).firstMatch
+    XCTAssertTrue(mira.waitForExistence(timeout: time), "Mira speaking, as the engine hears her")
+
+    tap(try XCTUnwrap(inSight("Mute")))
+    tap(try XCTUnwrap(inSight("Unmute"), "muted"))
+    XCTAssertNotNil(inSight("Mute"), "unmuted")
+
+    // What the gallery's sweep audits (Gallery/SweepUITests): the design's colours are checked against its own contrast rules.
+    // Home and the messages lie under the room, hidden from a reader (the simulator's reader tree has none of them) but not from
+    // the audit: what it finds of them, covered and out of reach, is not the room's.
+    var found: [String] = []
+    try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait, .hitRegion, .textClipped]) { issue in
+      if let element = issue.element, element.exists, !element.isHittable { return true }
+      found.append("\(issue.compactDescription): \(issue.element?.label ?? "an element the system does not name")")
+      return true
+    }
+    XCTAssertEqual(found, [], "the room's audit")
+
+    tap(try XCTUnwrap(inSight("Leave")))
+    XCTAssertTrue(app.staticTexts["Midgard Crew"].waitForExistence(timeout: time), "Home")
+    XCTAssertFalse(app.buttons["Leave"].exists, "no call's bar")
+  }
+
+  /// The button of that name that is in sight: Home and the messages stay under a page, where the walk's queries still find theirs
+  /// (a reader does not: they are hidden from it).
+  private func inSight(_ label: String) -> XCUIElement? {
+    let end = Date(timeIntervalSinceNow: time)
+    repeat {
+      if let found = app.buttons.matching(identifier: label).allElementsBoundByIndex.first(where: \.isHittable) { return found }
+      _ = app.buttons[label].waitForExistence(timeout: 0.5)
+    } while Date() < end
+    return nil
+  }
+
+  /// The system asks once whether the app may use the microphone: yes.
+  private func allowTheMicrophone() {
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    let allow = springboard.alerts.firstMatch.buttons["Allow"].firstMatch
+    if allow.waitForExistence(timeout: 5) { allow.tap() }
   }
 
   func testAPhoneIsAddedWritesGetsAnAnswerAndStaysSignedIn() throws {
@@ -93,16 +181,15 @@ import XCTest
     XCTAssertFalse(app.textFields["Instance address"].exists)
   }
 
-  /// The same walk on the real engine, the channel first and then the DM, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
-  /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`); a file beside it says the phone is added, and the other
-  /// side writes then, and answers once the phone's message reaches it. This test talks to nobody but the app. Without the file, it is skipped.
-  func testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost() throws {
+  /// What the walk's file says, by name (`WALK_SECRETS`), or a skip without it.
+  private func walkFile() throws -> (path: String, value: (String) throws -> String) {
     guard let path = ProcessInfo.processInfo.environment["WALK_SECRETS"] else { throw XCTSkip("no walk host: run scripts/walk-engine.mjs") }
     let said = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: String] ?? [:]
-    func value(_ key: String) throws -> String { try XCTUnwrap(said[key], "\(key) is not in the walk's file") }
+    return (path, { key in try XCTUnwrap(said[key], "\(key) is not in the walk's file") })
+  }
 
-    app.launchArguments = ["-asNew"]
-    app.launch()
+  /// Adds this phone to the walk's account, from the start page to Home.
+  private func addThisPhone(_ value: (String) throws -> String) throws {
     type(try value("address"), into: app.textFields["Instance address"])
     tap(app.buttons["Connect"])
     type(try value("username"), into: app.textFields["Username"])
@@ -112,8 +199,58 @@ import XCTest
     tap(app.buttons["Verify"])
     type(try value("recoveryKey"), into: app.textFields["Recovery key"])
     tap(app.buttons["Add device"])
-
     tap(button("Open Dilla"))
+  }
+
+  /// The voice channel on the real engine, against the walk host's **lounge** with bob in it (clients/phone-engine/WALK.md), as
+  /// `scripts/walk-engine.mjs … voice` runs it: join, bob drawn speaking, his level, mute and unmute, leave. The engine is a test build
+  /// with the silent audio host (DILLA_SILENT_AUDIO), so the Mac's microphone and speakers stay out of it; the simulator has no
+  /// CallKit audio session, so the call goes as on a storefront without CallKit. Without the walk's file, it is skipped.
+  func testOnTheEngineALoungeCallIsJoinedMutedAndLeft() throws {
+    let (_, value) = try walkFile()
+    app.launchArguments = ["-asNew", "-voice.storefrontHasNoCallKit", "YES"]
+    app.launchEnvironment["DILLA_SILENT_AUDIO"] = "1"
+    app.launch()
+    try addThisPhone(value)
+    let lounge = try value("voiceName"), bob = try value("peerName")
+    let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", lounge)).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 60), "Home shows the voice channel")
+    tap(row)
+    tap(app.buttons["Join voice"])
+    allowTheMicrophone()
+    XCTAssertNotNil(inSight("Mute"), "the room")
+    let speaking = app.buttons.matching(NSPredicate(format: "label == %@ AND value == 'speaking'", bob)).firstMatch
+    XCTAssertTrue(speaking.waitForExistence(timeout: 60), "bob speaking, as the engine hears him")
+
+    // His level: his menu's volume, moved down and read back.
+    tap(speaking)
+    // The app's own slider, one adjustable element: its track is its lower part, a tap on it sets the level there.
+    let volume = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'User volume'")).firstMatch
+    XCTAssertTrue(volume.waitForExistence(timeout: time), "bob's volume")
+    let before = volume.value as? String
+    volume.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)).tap()
+    let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", before ?? ""), object: volume)
+    XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: time), .completed, "his level moved from \(before ?? "nothing")")
+    // Closed by a tap beside it, on the dimmed page above, as a finger does.
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+    XCTAssertTrue(volume.waitForNonExistence(timeout: time), "his menu is closed")
+
+    tap(try XCTUnwrap(inSight("Mute")))
+    tap(try XCTUnwrap(inSight("Unmute"), "muted"))
+    XCTAssertNotNil(inSight("Mute"), "unmuted")
+    tap(try XCTUnwrap(inSight("Leave")))
+    XCTAssertTrue(row.waitForExistence(timeout: time), "Home")
+    XCTAssertFalse(app.buttons["Leave"].exists, "no call's bar")
+  }
+
+  /// The same walk on the real engine, the channel first and then the DM, against the phones' walk host (clients/phone-engine/WALK.md), as scripts/walk-engine.mjs runs it:
+  /// what a person types is in the file it wrote (`TEST_RUNNER_WALK_SECRETS`); a file beside it says the phone is added, and the other
+  /// side writes then, and answers once the phone's message reaches it. This test talks to nobody but the app. Without the file, it is skipped.
+  func testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost() throws {
+    let (path, value) = try walkFile()
+    app.launchArguments = ["-asNew"]
+    app.launch()
+    try addThisPhone(value)
     let server = try value("serverName"), peer = try value("peerName")
     XCTAssertTrue(app.staticTexts[server].waitForExistence(timeout: 30), "Home shows the server")
     // The phone is added: the other side writes now, as what came before it is not on this device.

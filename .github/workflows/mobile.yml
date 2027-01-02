@@ -57,7 +57,7 @@ jobs:
       - run: node scripts/check-phone-sources.mjs
 
   # The Android app (clients/android): the phone engine (clients/phone-engine: dilla-client behind UniFFI) built for the
-  # emulator's ABI alone, x86_64, into the folder the :engine module reads; then the unit tests of :screens, :gallery and
+  # emulator's ABI, x86_64, into the folder the :engine module reads (and arm64, for its checks); then the unit tests of :screens, :gallery and
   # :app, and the :engine library. Gradle checks every download against gradle/verification-metadata.xml (strict) and the
   # wrapper's distribution against its digest, and fetches no part of the SDK itself (android.builder.sdkDownload=false):
   # sdkmanager installs the parts the build names. The runner's image has the SDK and its sdkmanager. It runs for a phone
@@ -89,7 +89,7 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null < <(yes)
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
-      - run: rustup target add x86_64-linux-android
+      - run: rustup target add x86_64-linux-android aarch64-linux-android
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -100,16 +100,29 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
-      - run: bash clients/phone-engine/build-android.sh x86_64
+      # With voice: libwebrtc from scripts/fetch-libwebrtc.sh (its SHA-256 pinned), linked through LK_CUSTOM_WEBRTC.
+      # x86_64 first (the emulator's, which the Gradle steps below package, and the glue's), then arm64, built for its
+      # checks alone: the phones' library meets its size budget on a pull request, not first at a release.
+      - run: bash clients/phone-engine/build-android.sh x86_64 arm64
+      # build-android.sh checks each library as it ships with scripts/check-engine-so.sh (phone voice plan, A1): every
+      # Java_livekit_org_webrtc_* of the libwebrtc.a it linked exported, JNI_OnLoad and initAndroid, UniFFI, 16 KB LOAD
+      # alignment, no testing probe or test hooks, the size. Its test, and the APK check's, run here.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: mobile-gradle-${{ runner.os }}-${{ hashFiles('clients/android/gradle/verification-metadata.xml', 'clients/android/gradle/wrapper/gradle-wrapper.properties', 'clients/android/**/*.gradle.kts') }}
-      - name: Unit tests of :screens, :gallery and :app, and the :engine library
+      - name: Unit tests of :screens, :gallery and :app, the :engine library, and the release APK
         working-directory: clients/android
-        run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug
+        run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease
+      # The release as R8 shrinks it (for the one ABI Gradle packages here): lib/ holds x86_64 alone, stored and 16 KB aligned, and the
+      # classes native code and JNA reach by name kept unrenamed.
+      - run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
@@ -134,6 +147,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
+      # The phones link the desktop's patched LiveKit (the dilla-sframe hook) and the same pinned libwebrtc: the engine's
+      # workspace has its own patches and lock, held equal to the root's.
+      - run: node --test scripts/check-phone-engine-patches.test.mjs
+      - run: npm run check:phone-engine-patches
+      # One call driver (phone voice plan, section 2): the engine joins only through `Client::voice().join`, so a phone-only
+      # change that reaches `Calls::join` or `media_epoch`, or copies the call driver, fails here as it does in desktop-gpui.yml.
+      - run: node --test scripts/check-one-call-driver.test.mjs
+      - run: npm run check:one-call-driver
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -151,6 +172,26 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
+      # Voice builds the desktop's media (libwebrtc's glue, cpal, PipeWire): what desktop-gpui.yml installs for the same
+      # crates. LiveKit's libc++ needs clang 21 or later; LLVM's own apt repository, verified by its signing key.
+      - name: Add the LLVM 21 apt repository
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      - name: Install the media build dependencies
+        env:
+          DILLA_APT_FETCH_TIMEOUT: '600'
+        run: >-
+          node scripts/retry-on.mjs --attempts 5 --wait 10
+          --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch'
+          -- bash scripts/ci-apt-install.sh
+          clang-21 libclang-21-dev pkg-config libssl-dev libdbus-1-dev libasound2-dev
+          libgbm-dev libdrm-dev libglib2.0-dev libwayland-dev libpipewire-0.3-dev
+          libx11-dev libx11-xcb-dev libxcb1-dev libxext-dev libxdamage-dev libxfixes-dev libxcomposite-dev libxrandr-dev
       # The live tests' server (dilla-client's testing host starts it): the test host on the WASI core of this commit.
       - name: Build the test host and the WASI core
         run: |
@@ -160,6 +201,15 @@ jobs:
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
           } >> "$GITHUB_ENV"
+      # The engine's lock is its own, so the root's deny job (server.yml) does not see it: the same advisories and sources,
+      # with the root's deny.toml, once per platform the phones build for (deny.toml's targets are the desktop's).
+      - run: bash scripts/install-ci-tool.sh cargo-deny
+      - name: Advisories and sources of the engine's lock
+        run: |
+          for attempt in 1 2 3; do cargo deny fetch && break; sleep 15; done
+          for target in x86_64-unknown-linux-gnu aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo deny --manifest-path clients/phone-engine/Cargo.toml --locked --all-features --target "$target" check advisories sources
+          done
       # The engine's two crates: `--all` would also take in every path dependency, the desktop's crates among them.
       - name: Format
         working-directory: clients/phone-engine
@@ -167,6 +217,23 @@ jobs:
       - name: Clippy
         working-directory: clients/phone-engine
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Voice, v1 (SURFACE.md): the voice feature's calls and records, linted and tested too (E1's stubs until E2).
+      - name: Clippy and unit tests with voice
+        working-directory: clients/phone-engine
+        run: |
+          cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings
+          cargo test --locked --workspace --lib --features phone-engine/voice
+      # The phone's voice gates (phone voice plan, section 4): G1-G8, G10 and the hold against the test host built above,
+      # one at a time (one call per process); G9 in a binary of its own (the frame hook installs once per process). The E3
+      # walk among them needs the desktop's call participant, built first from dilla-media's own source with the phone's
+      # media (the example call-peer), and the walk host's own check needs the example walk-host: both found next to the test
+      # binary.
+      - name: Voice gates against the test host
+        working-directory: clients/phone-engine
+        run: |
+          cargo build --locked --features voice --example call-peer --example walk-host
+          cargo test --locked --features voice --test voice_live -- --ignored --test-threads=1
+          cargo test --locked --features voice --test hook_enforced
       - name: Unit tests
         working-directory: clients/phone-engine
         run: cargo test --locked --workspace
@@ -177,11 +244,95 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  # The iOS app (clients/ios): the phone engine with voice for the simulator (arm64), over the libwebrtc that
+  # scripts/fetch-libwebrtc.sh checks by digest; XcodeGen 2.49.1, checked by digest, writes the projects; then the tests of
+  # PhoneClient and ScreenModels (swift test, on the Mac) and the app with voice for the simulator, unsigned. One job on
+  # one Mac, as a Mac minute costs many Linux ones: no device slice here (the release check builds it) and SwiftPM's build
+  # folders cached under runner.temp. It runs for a phone change: the phone-engine area runs the Android job alone.
+  ios:
+    needs: [changes]
+    if: needs.changes.outputs.mobile != 'false'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-phone
+      PHONE_ENGINE_OUT: ${{ github.workspace }}/target-phone/ios
+      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc
+      # The newest Xcode of the image that is not a release candidate.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: rustup target add aarch64-apple-ios-sim
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: mobile-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'clients/phone-engine/Cargo.lock') }}
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: sccache server, with a local-only fallback
+        run: bash scripts/ci-sccache-start.sh
+      - run: bash clients/phone-engine/build-ios.sh --no-lto simulator
+      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"
+      - run: sh clients/ios/scripts/generate.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/swiftpm
+          key: mobile-swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('clients/ios/PhoneClient/Package.swift', 'clients/ios/ScreenModels/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            mobile-swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('clients/ios/PhoneClient/Package.swift', 'clients/ios/ScreenModels/Package.swift') }}-
+      - name: Tests of PhoneClient and ScreenModels
+        working-directory: clients/ios
+        run: |
+          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"
+          swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"
+      - name: The app with voice and its walk's tests, for the simulator
+        working-directory: clients/ios
+        run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO build-for-testing
+      # The engine's voice factory comes up in the app as it is linked (WalkUITests, no network): on an iPhone simulator of the job's
+      # own, on the newest runtime, gone again at the end.
+      - name: The voice factory comes up in the app, on a simulator
+        working-directory: clients/ios
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          udid=$(xcrun simctl create dilla-ci com.apple.CoreSimulator.SimDeviceType.iPhone-17)
+          trap 'xcrun simctl delete "$udid"' EXIT
+          # Booted, and waited for, before the test: on a cold simulator the runner stalled while preparing (PR #342, 3fe95d564).
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          smoke() {
+            xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"
+          }
+          if ! smoke; then
+            # Once more only when the runner crashed or stalled, never when the test failed.
+            grep -qE 'crashed while preparing|handleStalledWait' "$RUNNER_TEMP/smoke.log" || exit 1
+            echo "::warning::the test runner crashed or stalled; the voice factory smoke test runs once more"
+            smoke
+          fi
+          # The one test ran and passed: a name that matches no test runs none, and xcodebuild still exits 0.
+          grep -qF "Test Case '-[WalkUITests.WalkUITests testTheVoiceFactoryComesUpInTheAppAsLinked]' passed" "$RUNNER_TEMP/smoke.log" && grep -qF 'Executed 1 test, with 0 failures' "$RUNNER_TEMP/smoke.log" && ! grep -qE 'Executed ([02-9]|[1-9][0-9]+) tests' "$RUNNER_TEMP/smoke.log" || { echo "::error::the voice factory smoke test did not run as the one test"; exit 1; }
+      - name: The app as it ships holds no stand-in, fixture, test host or test switch (Release, for the simulator)
+        working-directory: clients/ios
+        run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator
+      - name: sccache statistics
+        if: always()
+        run: sccache --show-stats
+
   # One check for the whole workflow, by the rule of server-ok and desktop-gpui-ok (OK_NEEDS_STEP in
   # scripts/check-ci-workflow.mjs): every job it needs ended success or skipped, and at least one succeeded. It has no
   # watcher rule, because this workflow has no ci-watchdog.
   mobile-ok:
-    needs: [changes, design, android, engine]
+    needs: [changes, design, android, engine, ios]
     if: always()
     runs-on: ubuntu-latest
     steps:

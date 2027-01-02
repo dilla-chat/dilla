@@ -96,7 +96,7 @@ export const PATH_RULES = [
   // same-tree check, the nightly issue and the release gates, which decide what runs.
   { areas: ['ci'], patterns: ['scripts/ci-areas*', 'scripts/check-ci-workflow*', 'scripts/ci-local*', 'scripts/ci-push-base*', 'scripts/ci-rerun-starved*', 'scripts/ci-same-tree*', 'scripts/ci-watchdog*', 'scripts/ci-nightly-issue*', 'scripts/rust-toolchain-bump*', 'scripts/server-release-gate*', 'scripts/desktop-gpui-gate*'] },
   // Steps of both workflows (server.yml's Go, rust-native and deny jobs; desktop-gpui.yml's gpui jobs) and of both release flows.
-  { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
+  { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/lib/sha256*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
   // The release-notes rule of both release workflows (check-release-notes imports desktop-gpui-release-notes) and the
   // repository-wide private-reference scan.
   { areas: ['ci'], patterns: ['scripts/check-release-notes*', 'scripts/desktop-gpui-release-notes*', 'scripts/check-private-refs*'] },
@@ -106,11 +106,13 @@ export const PATH_RULES = [
   // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
   { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh', 'scripts/private-pipewire-burst.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
-  // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
-  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the one-call-driver guard (check-one-call-driver), the macOS audio-device probe; the emoji table generator (dilla-emoji).
+  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/check-one-call-driver*', 'scripts/check-phone-engine-patches*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
-  // too: they take the words both clients share through it.
-  { areas: ['mobile'], patterns: ['scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*'] },
+  // too: they take the words both clients share through it. The one-call-driver guard runs in mobile.yml's engine job too,
+  // and the Android job builds the engine over fetch-libwebrtc.sh (with check-engine-features and tree-manifest), then
+  // checks it and the release APK (check-engine-so, check-android-apk).
+  { areas: ['mobile'], patterns: ['scripts/check-one-call-driver*', 'scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/phone-walk*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*', 'scripts/check-engine-so*', 'scripts/check-android-apk*', 'scripts/check-engine-features*', 'scripts/lib/engine-hooks*', 'scripts/tree-manifest*', 'scripts/lib/pinned-libwebrtc*', 'scripts/phone-engine-build*', 'scripts/fetch-libwebrtc*'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
@@ -131,7 +133,7 @@ export const PATH_RULES = [
   // its fonts (gen-phone-design.test.mjs compares them). Their job runs npm scripts on the Node of .nvmrc.
   { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/phone-engine/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**', 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs', 'package.json', '.nvmrc'] },
   // What the phones' engine builds from beyond the phones' own folders (it has its own lock: the root Cargo.lock is not one).
-  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'rust-toolchain.toml'] },
+  { areas: ['phone-engine'], patterns: ['clients/desktop/dilla-client/**', 'clients/desktop/dilla-emoji/**', 'core/dilla-core/**', 'core/vendor/libsqlite3-sys/**', 'clients/desktop/dilla-media/**', 'clients/desktop/dilla-call-session/**', 'core/vendor/webrtc-sys/**', 'core/vendor/libwebrtc/**', 'core/vendor/livekit/**', 'core/vendor/cpal/**', 'rust-toolchain.toml', '.cargo/**', 'deny.toml'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
@@ -274,6 +276,8 @@ export const JOB_GATES = {
     android: ['mobile', 'phone-engine'],
     // The phone engine's own fmt, clippy, unit and live tests, on the same areas.
     engine: ['mobile', 'phone-engine'],
+    // The iOS app, on a Mac: for a phone change alone (a Mac minute is dear; the Android job catches an engine input's change).
+    ios: ['mobile'],
   },
 };
 

@@ -330,11 +330,34 @@ impl<H: Http + 'static> Calls<H> {
 
     /// The call group's current epoch keys through the core's call gate ([`media_epoch`]).
     pub fn media_epoch(&self, group: &[u8; 16]) -> Result<MediaEpoch, CoreRefusal> {
+        #[cfg(feature = "testing")]
+        if let Some(code) = self
+            .inner
+            .snapshot()
+            .account
+            .device_id
+            .and_then(|d| super::faults::refusal_for(d.0))
+        {
+            return Err(CoreRefusal {
+                code,
+                detail: String::new(),
+            });
+        }
         media_epoch(&**self.inner.engine().core(), group)
     }
 
     /// Whether this device's own leaf is gone from the call group ([`super::controller::own_leaf_gone`]).
     pub fn own_leaf_gone(&self, group: &[u8; 16]) -> bool {
+        #[cfg(feature = "testing")]
+        if self
+            .inner
+            .snapshot()
+            .account
+            .device_id
+            .is_some_and(|d| super::faults::leaf_gone_for(d.0))
+        {
+            return true;
+        }
         super::controller::own_leaf_gone(&**self.inner.engine().core(), group)
     }
 

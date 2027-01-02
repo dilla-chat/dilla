@@ -15,6 +15,7 @@ import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.DmsAction
 import chat.dilla.home.DmsState
+import chat.dilla.home.CallLost
 import chat.dilla.home.HomeAction
 import chat.dilla.home.HomeRow
 import chat.dilla.home.HomeRows
@@ -22,6 +23,7 @@ import chat.dilla.home.HomeState
 import chat.dilla.home.HomeTab
 import chat.dilla.home.ServerHead
 import chat.dilla.home.TabMarks
+import chat.dilla.model.CallBar
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Emoji
 import chat.dilla.model.Enclosed
@@ -102,16 +104,24 @@ internal fun personOf(host: Host, person: PersonView) = Person(RemoteId(host, pe
  * Home: one server and its channels, the first of them until another is chosen. Before the list was read there is no number; nothing invented stands
  * in for what is not known. An account that is not on this phone any more leads back to Start.
  */
-class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher) :
-    Watching<HomeState, HomeAction, Triple<Host, StatusView, HomeView>>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, nav, scope, io) {
+class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher, private val calling: Calling? = null) :
+    Watching<HomeState, HomeAction, HomeSeen>(HomeState(null, null, HomeRows.Loading, null, noMarks, null), session, nav, scope, io) {
     private var server: String? = null
     private var folded = emptySet<String>()
     private var expiry: Job? = null
-    private var last: Triple<Host, StatusView, HomeView>? = null
-    init { watch() }
+    private var last: HomeSeen? = null
+    private var room: RoomView? = null
+    init {
+        watch()
+        calling?.let { calling -> scope.launch { calling.call.changes.collect { read() } } }
+    }
 
-    override fun fetch(status: StatusView) = Triple(hostOf(session.host), status, session.client().home())
-    override fun publish(seen: Triple<Host, StatusView, HomeView>) { last = seen; show() }
+    override fun fetch(status: StatusView) = HomeSeen(hostOf(session.host), status, session.client().home(), calling?.read(session.voices()))
+    override fun publish(seen: HomeSeen) {
+        last = seen
+        room = seen.room?.let { calling?.seen(it) }
+        show()
+    }
 
     private fun show() {
         val (host, status, home) = last ?: return
@@ -119,7 +129,12 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
         // A finished restore goes after a while: the page reads again then, once.
         expiry?.cancel()
         expiry = history.endsIn?.let { left -> scope.launch { delay(left); read() } }
-        now.value = homeState(host, status, home, server, folded).copy(restored = history.progress, hasGaps = history.hasGaps, noArchive = history.noArchive)
+        val bar = room?.let { calling?.bar(it) }
+        val lost = calling?.desk?.lost?.takeIf { bar == null }
+        now.value = homeState(host, status, home, server, folded).copy(
+            restored = history.progress, hasGaps = history.hasGaps, noArchive = history.noArchive, callBar = bar,
+            callLost = lost?.let { CallLost(it.room, dropped = true) },
+        )
     }
 
     override fun send(action: HomeAction) {
@@ -129,11 +144,27 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
             is HomeAction.OpenServer -> { server = action.id.id; show() }
             is HomeAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
             is HomeAction.Tab -> if (action.tab == HomeTab.Messages) nav.reset(Page.Dms)
-            HomeAction.CloseHistory -> { last?.second?.restore?.let(session::closeHistory); show() }
+            HomeAction.CloseHistory -> { last?.status?.restore?.let(session::closeHistory); show() }
+            is HomeAction.OpenVoice -> openVoice(action.id.id)
+            is HomeAction.OnCall -> calling?.let { it.desk.onBar(action.action, it.call, nav, it::dock); read() }
+            HomeAction.Rejoin -> calling?.let { calling -> calling.desk.lost?.let { calling.desk.join(calling.call, it.channelId) { read() } } }
             else -> Unit
         }
     }
+
+    /** The room of the call in it opens; else the channel before joining it, which sends nothing. */
+    private fun openVoice(channelId: String) {
+        val calling = calling ?: return
+        val from = nav.top
+        if (calling.call.isLive && calling.desk.last?.let { it.channelId == channelId && it.end == null } == true) return nav.go(Page.VoiceRoom(channelId))
+        ask({ hostOf(session.host) to session.voices().voicePreview(channelId) }) { result ->
+            result.onSuccess { (host, preview) -> if (nav.top == from) nav.go(Page.VoicePreview(channelId, previewOf(host, preview))) }
+        }
+    }
 }
+
+/** What Home reads. */
+data class HomeSeen(val host: Host, val status: StatusView, val home: HomeView, val room: RoomSeen? = null)
 
 internal fun connectionOf(connection: Connection): ConnectionLine? = when (connection) {
     Connection.Offline -> ConnectionLine.Offline
@@ -150,9 +181,12 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
     val server = home.servers.firstOrNull { it.id == chosen } ?: home.servers.firstOrNull()
         ?: return HomeState(null, connection, HomeRows.NoServer(host, status.username), null, tabs, null)
     val elsewhere = home.servers.filter { it !== server }.sumOf { it.badge.mentions }
+    val voice = home.voiceRows.filter { it.serverId == server.id }.associateBy { it.channelId }
     fun row(channel: ChannelView): HomeRow? = when (channel.kind) {
         ChannelKind.Text -> HomeRow.Channel(RemoteId(host, channel.id), channel.name, null, markOf(channel.badge), isPrivate = channel.isPrivate)
-        ChannelKind.Voice -> HomeRow.Voice(RemoteId(host, channel.id), channel.name, emptyList())
+        ChannelKind.Voice -> voice[channel.id].let { there ->
+            HomeRow.Voice(RemoteId(host, channel.id), channel.name, there?.people?.map { voicePersonOf(host, it) }.orEmpty(), there?.isAfk == true, there?.count ?: 0)
+        }
         else -> null
     }
     val byPosition = server.channels.sortedBy { it.position }
@@ -167,25 +201,29 @@ internal fun homeState(host: Host, status: StatusView, home: HomeView, chosen: S
             shown.mapTo(this) { it.second }
         }
     }
-    return HomeState(ServerHead(RemoteId(host, server.id), server.name, online = 0, inVoice = 0, mentionsElsewhere = elsewhere), connection, HomeRows.Ready(rows), null, tabs, null)
+    return HomeState(ServerHead(RemoteId(host, server.id), server.name, online = 0, inVoice = voice.values.sumOf { it.count }, mentionsElsewhere = elsewhere), connection, HomeRows.Ready(rows), null, tabs, null)
 }
 
 /** The direct messages, the newest first. Writing to somebody new comes later. */
 class DmsModel(
     session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher, private val clock: () -> Long = System::currentTimeMillis,
+    private val calling: Calling? = null,
 ) :
-    Watching<DmsState, DmsAction, DmsState>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
+    Watching<DmsState, DmsAction, Pair<DmsState, RoomSeen?>>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
     init {
         watch()
+        calling?.let { calling -> scope.launch { calling.call.changes.collect { read() } } }
         // A row's time says "Yesterday" or the weekday by the day it is: when the day turns, the list is read again.
         scope.launch { while (true) { delay(untilTomorrow(clock())); read() } }
     }
-    override fun fetch(status: StatusView) = dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts)
-    override fun publish(seen: DmsState) { now.value = seen }
+    override fun fetch(status: StatusView) =
+        dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts) to calling?.read(session.voices())
+    override fun publish(seen: Pair<DmsState, RoomSeen?>) { now.value = seen.first.copy(callBar = seen.second?.let { calling?.seen(it) }?.let { calling?.bar(it) }) }
     override fun send(action: DmsAction) {
         when (action) {
             is DmsAction.Open -> nav.go(Page.Conversation(action.id.id))
             is DmsAction.MarkRead -> ask({ session.client().markRead(action.id.id) }) {}
+            is DmsAction.OnCall -> calling?.let { it.desk.onBar(action.action, it.call, nav, it::dock); read() }
             is DmsAction.Tab -> if (action.tab == HomeTab.Home) nav.reset(Page.Home)
             else -> Unit
         }
@@ -234,7 +272,8 @@ class ConversationModel(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Where a copied text goes: the phone's clipboard, marked sensitive (copyToClipboard). */
     private val clipboard: (String) -> Unit = {},
-) : Watching<ConversationState, ConversationAction, Pair<Host, ConversationView?>>(
+    private val calling: Calling? = null,
+) : Watching<ConversationState, ConversationAction, Triple<Host, ConversationView?, RoomSeen?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
     private var returned = emptyList<Returned>()
@@ -251,10 +290,17 @@ class ConversationModel(
     init {
         ask({ session.client().open(id) }) { read() }
         watch()
+        calling?.let { calling -> scope.launch { calling.call.changes.collect { read() } } }
     }
 
-    override fun fetch(status: StatusView) = hostOf(session.host) to session.client().conversation(id, texts.utcOffsetMinutes)
-    override fun publish(seen: Pair<Host, ConversationView?>) { last = seen; show() }
+    private var bar: CallBar? = null
+    override fun fetch(status: StatusView) =
+        Triple(hostOf(session.host), session.client().conversation(id, texts.utcOffsetMinutes), calling?.read(session.voices()))
+    override fun publish(seen: Triple<Host, ConversationView?, RoomSeen?>) {
+        last = seen.first to seen.second
+        bar = seen.third?.let { calling?.seen(it) }?.let { calling?.bar(it) }
+        show()
+    }
     /** Since when the page has been joining with nothing to show: after Motion.slowConnectionAfter it says it takes longer. */
     private var joiningSince: Long? = null
     private fun show() {
@@ -269,7 +315,7 @@ class ConversationModel(
             opened = opened.edited(message.key)
             openedOver = openedOver + (message.key to message.text)
         }
-        now.value = conversationState(host, id, view, returned, slow, texts, opened)
+        now.value = conversationState(host, id, view, returned, slow, texts, opened).copy(callBar = bar)
         // The screen says "at the newest" only when that changes: what comes meanwhile is read here.
         if (atNewest) markRead(messages.lastOrNull()?.key)
     }
@@ -286,6 +332,7 @@ class ConversationModel(
     override fun send(action: ConversationAction) {
         when (action) {
             ConversationAction.Back -> nav.back()
+            is ConversationAction.OnCall -> calling?.let { it.desk.onBar(action.action, it.call, nav, it::dock); read() }
             // The engine keeps the older messages' state, and says when it changes.
             ConversationAction.LoadOlder -> if (last?.second?.earlier != Earlier.Loading) ask({ session.client().loadEarlier(id) }) {}
             ConversationAction.OpenAgain -> ask({ session.client().open(id) }) { read() }

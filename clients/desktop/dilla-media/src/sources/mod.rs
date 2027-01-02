@@ -14,20 +14,32 @@
 //! thread ends within one frame interval), so a share that ends, a call that ends and a window that closes all release
 //! the screen or the camera.
 
+// `Latest` serves the real sources only; a build without them (the phones) has only the tests' use of it.
+#![cfg_attr(
+    any(not(feature = "share"), target_os = "android", target_os = "ios"),
+    allow(dead_code)
+)]
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::capture_source::{Frame, Pull};
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(
+    feature = "share",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
 pub mod camera;
+// libwebrtc has no desktop capturer on the phones.
+#[cfg(all(feature = "share", not(any(target_os = "android", target_os = "ios"))))]
 pub mod desktop;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "share", target_os = "linux"))]
 mod desktop_kde;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "share", target_os = "macos"))]
 mod desktop_mac;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "share", target_os = "linux"))]
 mod glib;
+#[cfg(all(feature = "share", not(any(target_os = "android", target_os = "ios"))))]
 pub mod mac_list;
 
 /// Why a source did not open.

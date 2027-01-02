@@ -3,7 +3,7 @@ import PhoneClient
 import ScreenModels
 import SwiftUI
 
-/// The page the session is at. Home and the messages stay as they were left while a conversation is over them.
+/// The page the session is at. Home and the messages stay as they were left while another page is over them.
 struct Root: View {
   let session: Session
 
@@ -19,11 +19,13 @@ struct Root: View {
     case .code: CodeState.screen(session.code)
     case .addDevice: AddDeviceState.screen(session.addDevice)
     case .added: AddedState.screen(session.added)
-    case .home, .messages, .conversation:
+    case .home, .messages, .conversation, .voicePreview, .room:
       ZStack {
         HomeState.screen(session.home).asOneOf(isShown: session.place == .home)
         DmsState.screen(session.messages).asOneOf(isShown: session.place == .messages)
         if session.place == .conversation, let page = session.conversation { ConversationState.screen(page).id(page.state.id) }
+        if session.place == .voicePreview, let page = session.preview { VoicePreviewState.screen(page).id(page.state.id) }
+        if session.place == .room, let page = session.room { RoomState.screen(page).id(page.state.id) }
       }
     }
   }

@@ -16,6 +16,8 @@ public final class StandIn: Engine, @unchecked Sendable {
   /// The one instance's id, for tests.
   public static let instanceId = id(1)
   static let serverId = id(2), general = id(3), loot = id(4), dm = id(5)
+  /// The voice channel, there once a test asks for it (`hasVoice`).
+  public static let lounge = id(6)
   static let me = PersonView(id: id(10), name: Cast.ada.name, handle: Cast.ada.handle)
   static let mira = PersonView(id: id(11), name: Cast.mira.name, handle: Cast.mira.handle)
   /// The key store's entry that says this phone is a device of the account.
@@ -101,6 +103,12 @@ public final class StandIn: Engine, @unchecked Sendable {
   public var lastDay: DayHint {
     get { world.lock.withLock { world.lastDay } }
     set { world.lock.withLock { world.lastDay = newValue } }
+  }
+
+  /// The engine refuses the next mute, as when the connection is gone: the microphone stays as it was. For tests.
+  public var refusesMute: Bool {
+    get { world.lock.withLock { world.refusesMute } }
+    set { world.lock.withLock { world.refusesMute = newValue } }
   }
 
   /// Every send is refused, as when the connection is gone, and nothing is kept to take back. For tests.
@@ -249,6 +257,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     var unread: [String: UInt32]
     var number = 100
     var refusesSends = false
+    var refusesMute = false
     var refusesOpens = false
     var stillJoining = false
     var restore = RestoreView()
@@ -258,6 +267,19 @@ public final class StandIn: Engine, @unchecked Sendable {
     var passkey: Result<Owed, EngineError>?
     var passkeyCancelled = false
     var passkeyPageAddress: String?
+    var voice = Voice()
+
+    /// The voice channel and the call in it, as a server and the media would have them.
+    struct Voice {
+      var isThere = false
+      var inCall = false
+      var mic = MicView.on, deafened = false, mutedByModerator = false
+      var miraSpeaks = false
+      var end: VoiceEnd?
+      var micAllowed = true
+      /// The person's mutes and deafens, in the order the engine took them.
+      var sent: [VoiceSent] = []
+    }
 
     init(answerAfter: Duration?, now: @escaping @Sendable () -> Date) {
       (self.answerAfter, self.now) = (answerAfter, now)
@@ -327,7 +349,14 @@ public final class StandIn: Engine, @unchecked Sendable {
         let channels = [(StandIn.general, Cast.Channels.general), (StandIn.loot, Cast.Channels.loot)].enumerated().map { place, channel in
           ChannelView(id: channel.0, name: channel.1, position: UInt32(place), badge: Badge(unread: world.unread[channel.0] ?? 0))
         }
-        return HomeView(loaded: true, servers: [ServerView(id: StandIn.serverId, name: Cast.midgard.name, channels: channels)], dmBadge: Badge(unread: world.unread[StandIn.dm] ?? 0))
+        let voice = world.voice
+        guard voice.isThere else {
+          return HomeView(loaded: true, servers: [ServerView(id: StandIn.serverId, name: Cast.midgard.name, channels: channels)], dmBadge: Badge(unread: world.unread[StandIn.dm] ?? 0))
+        }
+        let lounge = ChannelView(id: StandIn.lounge, name: Cast.Rooms.lounge, kind: .voice, position: UInt32(channels.count))
+        return HomeView(
+          loaded: true, servers: [ServerView(id: StandIn.serverId, name: Cast.midgard.name, channels: channels + [lounge])], dmBadge: Badge(unread: world.unread[StandIn.dm] ?? 0),
+          voiceRows: [VoiceRowView(channelId: StandIn.lounge, serverId: StandIn.serverId, name: Cast.Rooms.lounge, people: inLounge)])
       }
     }
 
@@ -457,4 +486,108 @@ public final class RememberedInMemory: Remembers, @unchecked Sendable {
   public var keys: [String] { lock.withLock { values.keys.sorted() } }
   public func bool(forKey key: String) -> Bool { lock.withLock { values[key] ?? false } }
   public func set(_ value: Bool, forKey key: String) { lock.withLock { values[key] = value } }
+}
+
+// MARK: Voice
+
+extension StandIn {
+  /// A voice channel on Home, Lounge, with Mira in it.
+  public var hasVoice: Bool {
+    get { world.lock.withLock { world.voice.isThere } }
+    set { world.lock.withLock { world.voice.isThere = newValue; world.changed() } }
+  }
+  /// Mira speaks, or stops.
+  public func miraSpeaks(_ on: Bool) { world.lock.withLock { world.voice.miraSpeaks = on; world.changed() } }
+  /// A moderator mutes this person, or lifts it.
+  public func moderatorMutes(_ on: Bool) { world.lock.withLock { world.voice.mutedByModerator = on; world.changed() } }
+  /// The call ends for this phone, as the engine says why.
+  public func callEnds(_ end: VoiceEnd) { world.lock.withLock { world.voice.end = end; world.changed() } }
+  /// The person's mutes and deafens, in the order the engine took them. For tests.
+  public var voiceSent: [VoiceSent] { world.lock.withLock { world.voice.sent } }
+
+  /// In the call, as the engine has it: its microphone and deafen.
+  public var dock: DockView? {
+    world.lock.withLock { world.voice.inCall ? DockView(mic: Client.mic(world.voice), deafened: world.voice.deafened) : nil }
+  }
+}
+
+extension StandIn.Client: VoiceCalls {
+  /// A deafened person is muted too, as the engine says it (self_mute || self_deaf).
+  static func mic(_ voice: StandIn.World.Voice) -> MicView {
+    voice.mutedByModerator ? .mutedByModerator : !voice.micAllowed ? .off : voice.deafened ? .muted : voice.mic
+  }
+
+  fileprivate var inLounge: [VoicePersonView] {
+    let voice = world.voice
+    let mira = VoicePersonView(person: StandIn.mira, speaking: voice.miraSpeaks)
+    guard voice.inCall, voice.end == nil else { return [mira] }
+    let mic = Self.mic(voice)
+    return [mira, VoicePersonView(person: StandIn.me, isYou: true, muted: mic != .on, deafened: voice.deafened, mutedByModerator: voice.mutedByModerator)]
+  }
+
+  public func voicePreview(channelId: String) throws -> VoicePreviewView {
+    try live("voicePreview") {
+      guard world.voice.isThere, channelId == StandIn.lounge else { throw EngineError("E_UNKNOWN_CHANNEL") }
+      return VoicePreviewView(channelId: channelId, room: Cast.Rooms.lounge, server: Cast.midgard.name, people: inLounge, door: .open(leaves: nil, failed: false))
+    }
+  }
+
+  public func voiceJoin(channelId: String, micAllowed: Bool) throws {
+    try live("voiceJoin") {
+      guard world.voice.isThere, channelId == StandIn.lounge else { throw EngineError("E_UNKNOWN_CHANNEL") }
+      (world.voice.inCall, world.voice.end, world.voice.micAllowed, world.voice.mic, world.voice.deafened) = (true, nil, micAllowed, .on, false)
+      world.changed()
+    }
+  }
+
+  public func voiceLeave() throws {
+    try live("voiceLeave") {
+      (world.voice.inCall, world.voice.end) = (false, nil)
+      world.changed()
+    }
+  }
+
+  public func voiceMute(on: Bool) throws {
+    if world.lock.withLock({ world.refusesMute ? { world.refusesMute = false; return true }() : false }) { throw EngineError("E_NETWORK") }
+    try live("voiceMute") {
+      world.voice.sent.append(.mute(on))
+      guard world.voice.inCall, !world.voice.mutedByModerator || on else { return }
+      world.voice.mic = on ? .muted : .on
+      // Unmuting undeafens too, as the engine's does.
+      if !on { world.voice.deafened = false }
+      world.changed()
+    }
+  }
+
+  public func voiceDeafen(on: Bool) throws {
+    try live("voiceDeafen") {
+      world.voice.sent.append(.deafen(on))
+      guard world.voice.inCall else { return }
+      world.voice.deafened = on
+      world.changed()
+    }
+  }
+
+  public func voiceRoom() -> RoomView? {
+    world.lock.withLock {
+      let voice = world.voice
+      guard voice.inCall else { return nil }
+      let mic = Self.mic(voice)
+      let banner: VoiceBanner? = voice.mutedByModerator ? .mutedByModerator : mic == .off ? .microphoneBlocked : nil
+      return RoomView(
+        channelId: StandIn.lounge, room: Cast.Rooms.lounge, server: Cast.midgard.name, phase: voice.end == nil ? .live : .ended, people: inLounge, ping: 24,
+        dock: DockView(mic: mic, deafened: voice.deafened), banner: banner, end: voice.end)
+    }
+  }
+
+  public func voiceInterrupted(on: Bool) throws { try live("voiceInterrupted") {} }
+  public func voiceRouteChanged() throws { try live("voiceRouteChanged") {} }
+  public func voicePersonVolume(personId: String, percent: UInt32) throws { try live("voicePersonVolume") {} }
+  public func voiceMuteForMe(personId: String, on: Bool) throws { try live("voiceMuteForMe") {} }
+}
+
+/// A mute or a deafen, as the stand-in's engine took it (StandIn.voiceSent).
+public enum VoiceSent: Equatable, Sendable {
+  case mute(Bool)
+  case deafen(Bool)
 }

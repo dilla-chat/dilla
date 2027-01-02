@@ -610,7 +610,9 @@ fn an_abort_of_an_applied_rotation_needs_a_resync() {
 
 /// controller.ts `onGroupChanged`: the call ends (removed) once this device's own leaf is gone from the call group
 /// (state 4: another member committed its Remove, as after a voice takeover) or the group's state is lost (3: a call
-/// group is never resynced). An active group, or one this device no longer holds, is not.
+/// group is never resynced). An active group, or one this device no longer holds, is not. That a real Remove commit of
+/// this device's leaf leaves the group in state 4 is dilla-core's
+/// `a_commit_that_removes_this_device_marks_the_group_gone_and_keeps_its_history` (tests/client_sync.rs).
 #[test]
 fn the_call_ends_when_its_own_leaf_is_gone() {
     let core = Mutex::new(Core::default());

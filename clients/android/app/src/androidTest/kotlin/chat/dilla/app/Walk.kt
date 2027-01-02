@@ -1,6 +1,9 @@
 package chat.dilla.app
 
+import android.Manifest
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -18,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,8 +65,10 @@ class Walk {
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         until(hasText(world.channel, substring = true))
         compose.onAllNodes(hasContentDescription(word(Words.string.search_group), substring = true) and hasClickAction()).onFirst().tap()
-        until(hasText(world.peer, substring = true), WAIT)
-        compose.onAllNodes(hasText(world.peer, substring = true) and hasClickAction()).onFirst().tap()
+        // The conversation's row, by its last message: Home's voice row names the peer too.
+        val conversation = says(world.peer) and says(world.dmText) and hasClickAction()
+        until(conversation, WAIT)
+        compose.onAllNodes(conversation).onFirst().tap()
         until(hasText(world.dmText, substring = true), WAIT)
     }
 
@@ -72,6 +78,89 @@ class Walk {
         until(hasText(world.channel, substring = true), WAIT)
         compose.onAllNodes(hasText(world.channel, substring = true) and hasClickAction()).onFirst().tap()
         until(hasText(world.sentBefore, substring = true), WAIT)
+    }
+
+    /** Third, after live.sh has ended the app again: a call in the voice channel the peer is in, from Home and back to it. */
+    @Test fun aVoiceCallFromHomeAndBack() {
+        val world = World.read().also { secrets = it.secrets }
+        // Asked at the first Join, by the system's own dialogs: given here instead.
+        for (permission in listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, permission)
+        }
+
+        // Home's row of the channel, with the peer in it.
+        val row = says(world.voice) and says(world.peer) and hasClickAction()
+        until(row, WAIT)
+        compose.onAllNodes(row).onFirst().tap()
+        // The door: who is there, and nothing of a call yet.
+        val join = hasText(word(Words.string.callStage_preview_join)) and hasClickAction()
+        until(join, WAIT)
+        until(says(world.peer))
+        assertTrue("no call before Join", !inACall(state = null) && !VoiceCallService.isShowing(context))
+        compose.onAllNodes(join).onFirst().tap()
+
+        // The room: the peer speaks, its tone coming through the instance.
+        val peerSpeaks = hasContentDescription(world.peer) and stands(Words.string.voice_room_speaking)
+        until(peerSpeaks, WAIT)
+        eventually("the notification and Telecom's call") { VoiceCallService.isShowing(context) && inACall() }
+
+        // Mute and unmute, on the dock and from the notification: each shows what the other did.
+        press(button(Words.string.android_mute))
+        until(stands(Words.string.voice_room_you_muted))
+        until(button(Words.string.voice_room_unmute))
+        notification(Words.string.c_unmute)
+        until(button(Words.string.android_mute))
+        until(stands(Words.string.voice_room_you))
+        notification(Words.string.android_mute)
+        until(button(Words.string.voice_room_unmute))
+        until(stands(Words.string.voice_room_you_muted))
+        press(button(Words.string.voice_room_unmute))
+        until(button(Words.string.android_mute))
+        notification(Words.string.android_mute)
+        until(button(Words.string.voice_room_unmute))
+        press(button(Words.string.voice_room_unmute))
+        until(button(Words.string.android_mute))
+
+        // Back: the call goes on, and its bar leads back to the room.
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        val bar = says(word(Words.string.j3_home_during_voice_connected_in_room_return, world.voice)) and hasClickAction()
+        until(bar, WAIT)
+        press(bar)
+        until(peerSpeaks, WAIT)
+
+        press(button(Words.string.android_leave))
+        until(row, WAIT)
+        eventually("the notification and Telecom's call gone") { !VoiceCallService.isShowing(context) && !inACall(state = null) }
+        until(row)
+        assertTrue("no bar is left", compose.onAllNodes(bar).fetchSemanticsNodes().isEmpty())
+    }
+
+    /** A text or a spoken name that has [part] in it. */
+    private fun says(part: String) = hasText(part, substring = true) or hasContentDescription(part, substring = true)
+    private fun button(id: Int) = hasContentDescription(word(id)) and hasClickAction()
+    private fun stands(id: Int) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, word(id))
+    private fun press(matcher: SemanticsMatcher) {
+        until(matcher)
+        compose.onAllNodes(matcher).onFirst().tap()
+    }
+
+    /** The call's notification's action of that word, pressed as the shade presses it, once it is there. */
+    private fun notification(id: Int) {
+        eventually("the notification's ${word(id)}") { VoiceCallService.actionOf(context, word(id)) != null }
+        checkNotNull(VoiceCallService.actionOf(context, word(id))).send()
+    }
+
+    private fun inACall(state: String? = "ACTIVE"): Boolean {
+        val pipe = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys telecom")
+        return telecomHolds(ParcelFileDescriptor.AutoCloseInputStream(pipe).use { it.readBytes().decodeToString() }, context.packageName, state)
+    }
+
+    private fun eventually(what: String, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + STEP
+        while (!condition()) {
+            if (SystemClock.elapsedRealtime() > deadline) throw AssertionError("waited $STEP ms for $what")
+            SystemClock.sleep(200)
+        }
     }
 
     private fun readsAndWrites(world: World) {
@@ -127,6 +216,7 @@ private class World(json: JSONObject) {
     val server: String = json.getString("serverName")
     val channel: String = json.getString("channelName")
     val peer: String = json.getString("peerName")
+    val voice: String = json.getString("voiceName")
     val channelText: String = json.getString("channelText")
     val dmText: String = json.getString("dmText")
     /** The same in both tests, so that the second one finds what the first one wrote. */

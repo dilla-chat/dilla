@@ -164,6 +164,8 @@ public enum TrustStop: Equatable, Sendable, Discreet {
   case unknownDevice
   case otherIdentity
   case nothingToCompare
+  /// A device failed the identity check for another reason, or one the app does not know: there is nothing to compare.
+  case leafFailed
 }
 
 /// The one sign a person in a voice channel carries, besides speaking and sharing.

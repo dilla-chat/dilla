@@ -64,9 +64,9 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
-  // mobile.yml: the change filter, the design's generated code, the Android app over its engine and the ok check, with no
-  // watcher and no barrier. The jobs that build the phone apps join them with their code.
-  mobile: ['changes', 'design', 'android', 'engine', 'mobile-ok'],
+  // mobile.yml: the change filter, the design's generated code, the Android app over its engine, the engine's own checks,
+  // the iOS app and the ok check, with no watcher and no barrier. The jobs that build the phone apps join them with their code.
+  mobile: ['changes', 'design', 'android', 'engine', 'ios', 'mobile-ok'],
 };
 
 /**
@@ -201,23 +201,85 @@ const REQUIRED_STEPS = {
     '- run: npm run check:phone-design',
     '- run: node scripts/check-phone-sources.mjs',
   ],
-  // mobile.yml: the engine for the emulator's ABI with the NDK the script links with, then the Android unit tests and the
-  // engine's library with every Gradle download checked against the verification metadata.
+  // mobile.yml: the engine for the emulator's ABI and the phones' (arm64, so that a pull request meets its size budget)
+  // with the NDK the script links with, then the Android unit tests and the engine's library, for the emulator's ABI, with
+  // every Gradle download checked against the verification metadata.
   android: [
     "'ndk;28.2.13676358'",
-    '- run: rustup target add x86_64-linux-android',
-    '- run: bash clients/phone-engine/build-android.sh x86_64',
-    'run: ./gradlew --no-daemon --dependency-verification strict :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug',
+    '- run: rustup target add x86_64-linux-android aarch64-linux-android',
+    '- run: bash clients/phone-engine/build-android.sh x86_64 arm64',
+    // The library as it ships (build-android.sh runs check-engine-so.sh) and the release APK as R8 makes it: the checks'
+    // tests, and the APK's ABI folders, stored 16 KB-aligned libraries and kept classes (phone voice plan, A1/A2).
+    '- run: node --test scripts/check-engine-so.test.mjs scripts/check-android-apk.test.mjs scripts/phone-engine-build.test.mjs',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaAbis=x86_64 :screens:testDebugUnitTest :gallery:testDebugUnitTest :app:testDebugUnitTest :engine:assembleDebug :app:assembleRelease',
+    '- run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk x86_64',
+  ],
+  // mobile.yml: the iOS app on one Mac, with an Xcode named and not the image's default: the engine with voice for the
+  // simulator over the libwebrtc and the XcodeGen that are checked by digest, the tests of the two Swift packages, and the
+  // app with voice for the simulator.
+  ios: [
+    'runs-on: xcode-27',
+    'DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer',
+    '- run: rustup target add aarch64-apple-ios-sim',
+    // Where build-ios.sh keeps the libwebrtc it fetches and checks by digest itself (scripts/lib/pinned-libwebrtc.sh).
+    'PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc',
+    // The engine compiled once, without LTO (the glue read from the same library): the job's time (PR #342's run ran out at 60 minutes).
+    '- run: bash clients/phone-engine/build-ios.sh --no-lto simulator',
+    '- run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"',
+    '- run: sh clients/ios/scripts/generate.sh',
+    'swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"',
+    'swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"',
+    "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build-for-testing",
+    // The voice factory in the app as linked, on a simulator the job makes (the planned factory smoke test, R1's M7).
+    // On a simulator booted and waited for (a cold one stalled the runner, PR #342), each test bounded, and run once more only when the
+    // runner crashed or stalled, never on the test's own failure.
+    'xcrun simctl boot "$udid"',
+    'xcrun simctl bootstatus "$udid" -b',
+    "trap 'xcrun simctl delete \"$udid\"' EXIT",
+    'xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"',
+    'if ! smoke; then',
+    // Exactly the one test ran, and passed (a renamed test matches nothing, runs no test, and exits 0).
+    "grep -qF \"Test Case '-[WalkUITests.WalkUITests testTheVoiceFactoryComesUpInTheAppAsLinked]' passed\" \"$RUNNER_TEMP/smoke.log\" && grep -qF 'Executed 1 test, with 0 failures' \"$RUNNER_TEMP/smoke.log\" && ! grep -qE 'Executed ([02-9]|[1-9][0-9]+) tests' \"$RUNNER_TEMP/smoke.log\" || { echo \"::error::the voice factory smoke test did not run as the one test\"; exit 1; }",
+    "grep -qE 'crashed while preparing|handleStalledWait' \"$RUNNER_TEMP/smoke.log\" || exit 1",
+    // The app as it ships, for the simulator, refused if it holds a test part (the stand-in, a fixture, the silent audio host).
+    'run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator',
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
   engine: [
+    // The one-call-driver gate also runs for a phone-only change (desktop-gpui.yml runs it for a desktop one).
+    '- run: node --test scripts/check-one-call-driver.test.mjs',
+    '- run: npm run check:one-call-driver',
+    // The engine's workspace patches and lock equal the root's (the dilla-sframe hook, the pinned libwebrtc).
+    '- run: node --test scripts/check-phone-engine-patches.test.mjs',
+    '- run: npm run check:phone-engine-patches',
+    // What the voice feature's build of the desktop's media needs on the runner.
+    'clang-21 libclang-21-dev pkg-config libssl-dev libdbus-1-dev libasound2-dev',
+    // That clang comes from LLVM's apt repository, verified by its signing key.
+    [
+      '- name: Add the LLVM 21 apt repository',
+      '        run: |',
+      '          curl -fsSL --retry 5 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key \\',
+      '            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg',
+      '          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \\',
+      '            | sudo tee /etc/apt/sources.list.d/llvm-21.list',
+      '          echo "CC=clang-21" >> "$GITHUB_ENV"',
+      '          echo "CXX=clang++-21" >> "$GITHUB_ENV"',
+    ].join('\n'),
+    // The engine's own lock: advisories and sources, on the platforms the phones build for.
+    '- run: bash scripts/install-ci-tool.sh cargo-deny',
+    'for target in x86_64-unknown-linux-gnu aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do\n            cargo deny --manifest-path clients/phone-engine/Cargo.toml --locked --all-features --target "$target" check advisories sources\n          done',
     'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
     'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
     'echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost"',
     'echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
     'working-directory: clients/phone-engine\n        run: cargo fmt --check -p phone-engine -p phone-engine-bindgen',
     'working-directory: clients/phone-engine\n        run: cargo clippy --locked --workspace --all-targets -- -D warnings',
+    'cargo clippy --locked --workspace --all-targets --features phone-engine/voice -- -D warnings',
+    'cargo test --locked --workspace --lib --features phone-engine/voice',
+    // The E3 walk's far side (the desktop's call-peer) and the walk host, built before the gates that spawn them.
+    'cargo build --locked --features voice --example call-peer --example walk-host\n          cargo test --locked --features voice --test voice_live -- --ignored --test-threads=1',
+    'cargo test --locked --features voice --test hook_enforced',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --workspace\n',
     'working-directory: clients/phone-engine\n        run: cargo test --locked --test live -- --ignored --test-threads=2',
   ],
@@ -250,8 +312,8 @@ const REQUIRED_STEPS = {
   // The testkit artifact hand-off: rust-native builds and uploads it, go downloads it.
   'rust-native': [
     'cargo fmt --all --check',
-    'cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings',
-    'cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked',
+    'cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings',
+    'cargo test --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-call-session --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-features --locked',
     'cargo build -p dilla-testkit --release --locked',
     // The native release binaries must run on the consumers' ubuntu-24.04 (glibc 2.39).
     'bash scripts/check-glibc-max.sh 2.39 target/release/dilla-bot-core target/release/dilla-testkit',
@@ -1410,6 +1472,13 @@ export const GPUI_PINNED_STEPS = {
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
+  // The call driver as the phones build it (phone voice plan, S2): its library without the share and sounds features.
+  callDriverPhones: ['# The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the', "# desktop's build above turns on.", '- name: The call driver without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings', "# The phones' gates build it with the test hooks and the recording sink but still without share and sounds.", '- name: The call driver with the test hooks, without share and sounds (Linux)', "  if: runner.os == 'Linux' && !cancelled()", '  run: cargo check -p dilla-call-session --lib --features test-hooks,testing --locked'].join('\n'),
+  // One call driver (phone voice plan, section 2): the gate that keeps dilla-call-session the only copy of the call driver,
+  // and the shipping code outside dilla-client off `Calls::join` and `media_epoch`. Never cut (plan section 11).
+  oneCallDriver: ['# Linux only: the check reads source text, the same on every OS.', "- if: runner.os == 'Linux'", '  run: node --test scripts/check-one-call-driver.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:one-call-driver'].join('\n'),
+  // The phones' workspace patches what the root patches, with the same pinned LiveKit and libwebrtc (phone voice plan, B2).
+  phoneEnginePatches: ["- if: runner.os == 'Linux'", '  run: node --test scripts/check-phone-engine-patches.test.mjs', "- if: runner.os == 'Linux'", '  run: npm run check:phone-engine-patches'].join('\n'),
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
   node: ['- uses: actions/setup-node@<commit>', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: gpuiHostBuild(),
@@ -1562,6 +1631,8 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session',
     '    # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.',
     '    cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session',
+    '    # The one call driver as the phones run it (phone voice plan, S2): audio only, no push to talk, a platform hold.',
+    '    ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf" cargo test -p dilla-call-session --test phone_call --locked -- --ignored',
   ].join('\n'),
   // macOS CI plan (2026-11-16), Task 4 and D-D: a real CoreAudio default input and output for the macOS call tests, the
   // runner's own when present, else BlackHole 2ch pinned by SHA-256.
@@ -1642,10 +1713,10 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], oneCallDriver: ['gpui'], phoneEnginePatches: ['gpui'], callDriverPhones: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
-const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
+const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-call-session/tests', 'dilla-call-session'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
 /** Test files whose #[ignore] needs something CI cannot give (the real OS keychain, a developer's desktop session, a private PipeWire: scripts/private-pipewire-burst.sh). */
 const GPUI_IGNORED_BY_HAND = new Set(['clients/desktop/dilla-client/tests/store.rs', 'clients/desktop/dilla-media/tests/sound_server.rs', 'clients/desktop/dilla-media/tests/mic_bursts.rs']);
 /**
@@ -4097,8 +4168,16 @@ export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml', 'android-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
+/**
+ * The only cache paths a CI job may name: a dot folder of the home (`~/.cargo/registry`) or a folder of the runner's
+ * temp, written out. Anything else could take in the phone engine's build folder or its libwebrtc: the workspace or a
+ * part of it, a glob, `..`, an expression that names a folder at run time. Refusing those needs no glob matching.
+ */
+const CACHE_PATH = /^(?:~\/\.[\w.-]+|\$\{\{\s*runner\.temp\s*\}\})(?:\/[\w.-]+)*\/?$/;
+// Nor ~/.cache itself or ~/.cache/dg…: build-android.sh's default CARGO_TARGET_DIR, with its libwebrtc, lies in there.
+const safeCachePath = (p) => CACHE_PATH.test(p) && !/^~\/\.cache(?:\/?$|\/dg)/.test(p) && !/(?:^|\/)\.\.?(?:\/|$)|target-phone|libwebrtc/.test(p);
 /** Scripts a CI step runs that compile with cargo themselves. */
-const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-android\.sh(?:\s|$)/;
+const CARGO_SCRIPTS = /(?:^|\s)(?:bash\s+)?clients\/phone-engine\/build-(?:android|ios)\.sh(?:\s|$)/;
 /** A step that compiles: cargo on a command line, or a script that runs it (the install-ci-tool.sh downloads are prebuilt binaries). */
 const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && (/(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')) || CARGO_SCRIPTS.test(l.replace(/#.*/, ''))));
 
@@ -4113,6 +4192,13 @@ export function checkSccache(root) {
       for (const step of steps) {
         if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').some((p) => /^(?:\*\*\/)?target\/?(?:\*\*)?$/.test(p.trim()))) {
           problems.push(`${file}: job "${name}" caches target/; sccache replaces it (keep only ~/.cargo/registry and ~/.cargo/git)`);
+        }
+      }
+      // Nor the phone engine's build folder, by any path that takes it in: build-android.sh trusts the libwebrtc it finds
+      // there as far as its list goes, and both lie in that folder.
+      for (const step of steps) {
+        if (typeof step?.uses === 'string' && /^actions\/cache(?:\/[^@\s]+)?@/.test(step.uses) && String(step.with?.path ?? '').split('\n').map((p) => p.trim()).some((p) => p !== '' && !safeCachePath(p))) {
+          problems.push(`${file}: job "${name}" caches a path that could take in the phone engine's build folder (target-phone), where the fetched libwebrtc lies; name a folder under ~/.… or runner.temp, with no glob`);
         }
       }
       const first = steps.findIndex(compilesRust);
@@ -4150,7 +4236,8 @@ export function checkSccache(root) {
  * android-release.yml: the Android app's pre-release, from a tag android-v<X.Y.Z>-alpha.<N> on main (a dispatch on main is
  * the dry run). Pinned: the triggers, a read-only workflow token, the four jobs and their conditions and needs.
  * - build: outside every environment and read-only, with the load-bearing commands (the version and main checks, the
- *   engine for both ABIs, Gradle with strict verification, the debuggable check, the unsigned APK's SHA-256).
+ *   engine for arm64 alone, Gradle with strict verification and -PdillaAbis=arm64-v8a, the APK check (arm64-v8a alone,
+ *   stored 16 KB-aligned libraries, the classes kept by R8), the debuggable check, the unsigned APK's SHA-256).
  * - sign: a tag push only, in the environment android-release, read-only, with the release certificate's fingerprint.
  *   It runs no build tool and no checkout: its actions are the two artifact actions, and no step runs Gradle, cargo,
  *   rustup, a repository script, node, npm or go. It checks the unsigned APK's hash, signs with v2 and v3 by the SDK's
@@ -4183,9 +4270,11 @@ export const ANDROID_RELEASE_STEPS = {
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
     'test -f "docs/releases/android/$version.md"',
     "'ndk;28.2.13676358'",
-    '- run: rustup target add aarch64-linux-android x86_64-linux-android',
-    '- run: bash clients/phone-engine/build-android.sh arm64 x86_64',
-    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" :app:assembleRelease',
+    '- run: rustup target add aarch64-linux-android',
+    // arm64 alone: the alpha ships no x86_64 (the emulator's).
+    '- run: bash clients/phone-engine/build-android.sh arm64\n',
+    'run: ./gradlew --no-daemon --dependency-verification strict -PdillaVersionName="$VERSION" -PdillaVersionCode="$CODE" -PdillaAbis=arm64-v8a :app:assembleRelease',
+    'run: bash scripts/check-android-apk.sh clients/android/app/build/outputs/apk/release/app-release-unsigned.apk arm64-v8a',
     "if grep -q 'android:debuggable' <<<\"$manifest\"; then",
     'echo "sha256=$sum" >> "$GITHUB_OUTPUT"',
     'name: android-unsigned',
@@ -4321,9 +4410,54 @@ export function checkAndroidReleaseWorkflow(root) {
   return problems;
 }
 
+/** A step that sends the iPhone app to TestFlight or the App Store, by any of the ways there are. */
+export const IOS_UPLOAD = /altool|--upload-app|-exportArchive|iTMSTransporter|testflight|fastlane\s+(?:pilot|deliver|upload_to)|app-store-connect|appstoreconnect|upload-app-store/i;
+/** The check of the app as it ships, for a phone: before an upload, in the same job. */
+export const IOS_RELEASE_CHECK = /^sh (?:clients\/ios\/)?scripts\/check-release\.sh "[^"\n]+"$/;
+
+/** No iPhone build reaches TestFlight or the App Store unchecked: a job that uploads one (no workflow does yet) first runs
+ *  clients/ios/scripts/check-release.sh for a phone (not the simulator, CI's), in a step of its own, never allowed to fail, and no step
+ *  before the upload builds the app again (the ruling on the silent audio host's review). */
+export function checkIosUploads(root) {
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
+  const problems = [];
+  for (const file of files) {
+    let doc;
+    try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; }
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const said = (step) => `${step?.run ?? ''}\n${step?.uses ?? ''}\n${JSON.stringify(step?.with ?? {})}`;
+      steps.forEach((step, at) => {
+        if (!IOS_UPLOAD.test(said(step))) return;
+        const checked = steps.slice(0, at).findLastIndex((s) => typeof s?.run === 'string' && IOS_RELEASE_CHECK.test(s.run.trim()) && !s['continue-on-error']);
+        const unoptimized = steps.slice(0, at).findIndex((s) => /build-ios\.sh\b[^\n]*--no-lto/.test(s?.run ?? ''));
+        if (unoptimized >= 0) problems.push(`${file}: job "${name}" builds the engine without LTO (--no-lto, CI's) in step ${unoptimized + 1}, then uploads the iPhone app (step ${at + 1})`);
+        if (checked < 0) {
+          problems.push(`${file}: job "${name}" uploads the iPhone app (step ${at + 1}) without running clients/ios/scripts/check-release.sh for a phone before it, in a step of its own that may not fail`);
+        } else if (steps.slice(checked + 1, at).some((s) => /xcodebuild\b[^\n]*\b(?:build|archive)\b/.test(s?.run ?? ''))) {
+          problems.push(`${file}: job "${name}" builds the iPhone app again between check-release.sh and its upload (step ${at + 1})`);
+        }
+      });
+    }
+  }
+  return problems;
+}
+
+/** check-engine-so.sh and check-android-apk.sh read another budget file where ENGINE_SIZE_BUDGET names one: their tests'
+ *  override. A workflow that set it, by any way, would choose its own budget. */
+export function checkSizeBudgetOverride(root) {
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
+  return files.flatMap((file) => readFileSync(join(dir, file), 'utf8').split('\n').flatMap((line, i) =>
+    line.includes('ENGINE_SIZE_BUDGET') ? [`${file}:${i + 1}: sets ENGINE_SIZE_BUDGET; the size checks read the committed clients/phone-engine/size-budget.json`] : []));
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root)];
+  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root), ...checkSizeBudgetOverride(root), ...checkIosUploads(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

@@ -57,7 +57,8 @@ sealed interface Mark {
 }
 
 /** The call that goes on while another screen is open. [time] is there in a DM call only. */
-data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState) { override fun toString() = printed(place, time, state) }
+/** [micLocked]: the microphone is not the person's to switch now (a moderator's mute or deafen, or no microphone). */
+data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState, val micLocked: Boolean = false) { override fun toString() = printed(place, time, state, micLocked) }
 enum class CallBarState { Connected, Muted, Rejoining }
 /** Open leads back to the call. */
 enum class CallBarAction { Open, Mute, Unmute, Leave }

@@ -22,6 +22,7 @@
 //! is dropped, a frame that does not authenticate is never decoded.
 
 pub mod apm;
+#[cfg(feature = "app-audio")]
 pub mod app_audio;
 mod backlog;
 pub mod capture;
@@ -270,3 +271,33 @@ mod code_tests {
         );
     }
 }
+
+/// A build with the test hooks says so (scripts/check-engine-so.sh refuses a phone library that exports it): this crate's
+/// `testing` feature is on. Never called.
+#[cfg(feature = "testing")]
+#[allow(unsafe_code)] // only a symbol's name, in a build that never ships
+#[unsafe(no_mangle)]
+pub extern "C" fn dilla_testing_build_media() {}
+
+/// The same in an iPhone app, which links with dead-stripping and exports nothing, so a `dilla_testing_build_*` marker is gone
+/// from it: a string in a section Apple's linker keeps whatever refers to it (`no_dead_strip`).
+/// clients/ios/scripts/check-release.sh refuses an app that holds `DILLA_TESTING_BUILD`. Give it a byte string that starts so
+/// and names the crate and the feature, under that feature's `cfg`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! testing_build_string {
+    ($text:literal) => {
+        const _: () = {
+            #[allow(unsafe_code)] // Apple's link_section
+            #[used]
+            #[cfg_attr(
+                target_vendor = "apple",
+                unsafe(link_section = "__DATA,__dilla_testing,regular,no_dead_strip")
+            )]
+            static KEPT: [u8; $text.len()] = *$text;
+        };
+    };
+}
+
+#[cfg(feature = "testing")]
+testing_build_string!(b"DILLA_TESTING_BUILD dilla-media testing");

@@ -21,6 +21,8 @@ import ScreenModels
     case start, signIn, code, addDevice, added
     case home, messages
     case conversation
+    /// A voice channel before joining it, and the room of the call.
+    case voicePreview, room
   }
 
   public private(set) var place = Place.opening
@@ -32,6 +34,33 @@ import ScreenModels
   public let home = Page<HomeState, HomeAction>(HomeState(server: nil, rows: .loading))
   public let messages = Page<DmsState, DmsAction>(DmsState(rows: .loading, online: 0))
   public private(set) var conversation: Page<ConversationState, InConversation>?
+  public private(set) var preview: Page<VoicePreviewState, PreviewAction>?
+  public private(set) var room: Page<RoomState, RoomAction>?
+  /// The call as the pages drive it (the app's CallKitController); without one the voice buttons do nothing.
+  @ObservationIgnored public weak var phoneCall: (any PhoneCall)? {
+    didSet { phoneCall?.systemMuted = { [weak self] _ in self?.mutedOutside() } }
+  }
+  /// Where the sound goes (AVAudioSession); without it the speaker, and no Outputs sheet.
+  @ObservationIgnored public var routes: (any AudioRoutes)?
+  /// Where the voice pages go back to.
+  @ObservationIgnored private var belowVoice = Place.home
+  /// A call lost while its room was not in sight: Home offers to join it again.
+  @ObservationIgnored private var lost: (channelId: String, room: String)?
+  /// The room the person left or closed: what the engine still says of it does not open it again.
+  @ObservationIgnored private var leftRoom: String?
+  /// The person sheet's values of this call, by person: their volume and the mute for this phone alone.
+  @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
+  /// The room's dock against the person's presses (DockPresses): what a press sends, and what the dock draws.
+  @ObservationIgnored private var presses = DockPresses(room: DockState())
+  /// The presses sent so far, in order: each waits for the one before, CallKit's round trip included, so the engine hears them as
+  /// they were pressed.
+  @ObservationIgnored private var lastPress: Task<Void, Never>?
+  /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
+  @ObservationIgnored private var joining = false
+  /// The refresh that runs last: the next waits for it.
+  @ObservationIgnored private var lastRefresh: Task<Void, Never>?
+  /// A refresh asked for that has not begun to read yet: those asked meanwhile are this one.
+  @ObservationIgnored private var waitingRefresh: Task<Void, Never>?
 
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let calls = Calls()
@@ -79,6 +108,12 @@ import ScreenModels
   /// Since when the open page has waited with nothing to show.
   @ObservationIgnored private var waitingSince: ContinuousClock.Instant?
   @ObservationIgnored private let opens: @MainActor (URL) -> Void
+  /// The system's time to finish a task once the app is out of sight (UIApplication.beginBackgroundTask).
+  @ObservationIgnored private let backgroundTime: any BackgroundTime
+  /// A voice call lives (CallKitController): the engine runs on in the background.
+  @ObservationIgnored private var holdsCall = false
+  /// The app is out of sight.
+  @ObservationIgnored private var inBackground = false
   @ObservationIgnored private let copies: @MainActor (String) -> Void
 
   /// `doneShownFor`: how long Home shows a finished restore before the card goes. `remembered`: what stays from one start to the
@@ -87,9 +122,9 @@ import ScreenModels
   public init(
     engine: any Engine, deviceName: String, days: Days, doneShownFor: Duration = .seconds(5), remembered: any Remembers = UserDefaults.standard,
     opens: @escaping @MainActor (URL) -> Void = { _ in }, copies: @escaping @MainActor (String) -> Void = { _ in },
-    slowAfter: Duration = .seconds(5)
+    slowAfter: Duration = .seconds(5), backgroundTime: any BackgroundTime = NoBackgroundTime()
   ) {
-    self.slowAfter = slowAfter
+    (self.slowAfter, self.backgroundTime) = (slowAfter, backgroundTime)
     (self.engine, self.deviceName, self.days, self.doneShownFor, self.remembered) = (engine, deviceName, days, doneShownFor, remembered)
     (self.opens, self.copies) = (opens, copies)
     start.handle = { [unowned self] in onStart($0) }
@@ -113,12 +148,16 @@ import ScreenModels
 
   /// The app is in sight again: the client of before runs again.
   public func foreground() async {
+    inBackground = false
     guard client == nil, let instance else { return }
     _ = await run(instance)
   }
 
-  /// The app is out of sight: nothing of the account goes on behind it, and no file of its store stays open.
+  /// The app is out of sight: nothing of the account goes on behind it, and no file of its store stays open. While a voice call
+  /// lives the engine runs on, and it stops once the call ends (`callEnded`).
   public func background() async {
+    inBackground = true
+    guard !holdsCall else { return }
     changes?.stop()
     changes = nil
     dayTurns?.cancel()
@@ -130,6 +169,9 @@ import ScreenModels
 
   /// Back to the start, with nothing of the account left on any page.
   private func leaveAccount() async {
+    // The system's call never outlives the client: the engine ends its call as it stops.
+    if phoneCall?.isLive == true { await phoneCall?.engineEnded() }
+    (preview, room, lost, leftRoom, tuned, joining) = (nil, nil, nil, nil, [:], false)
     changes?.stop()
     changes = nil
     dayTurns?.cancel()
@@ -260,19 +302,44 @@ import ScreenModels
   public func dayTurned() async { await refresh() }
 
   /// Asks the client again for all that is shown.
+  /// Each change starts one, and they run one after another: an older view never lands after a newer one, though a refresh
+  /// may wait on CallKit in between. One asked for while another waits to begin is that one, as it reads after both were asked.
+  /// Awaited, it is done when the newest asked for so far is.
   public func refresh() async {
+    if let waitingRefresh { return await waitingRefresh.value }
+    let before = lastRefresh
+    let this = Task { [weak self] in
+      await before?.value
+      // It reads from now on: what is asked later needs a newer view.
+      self?.waitingRefresh = nil
+      await self?.refreshNow()
+    }
+    (lastRefresh, waitingRefresh) = (this, this)
+    await this.value
+  }
+
+  private func refreshNow() async {
     guard let client, let instance else { return }
     let days = days
     guard let (status, home, dms) = try? await calls.run({ (try client.status(), try client.home(), try client.dms(utcOffsetMinutes: days.utcOffsetMinutes)) }) else { return }
     // The one check for every page: a phone taken off the account, or signed out, shows nothing of it any more.
     if status.phase == .revoked || status.phase == .noAccount { return await leaveAccount() }
+    var roomView: RoomView?
+    if let voice { roomView = (try? await calls.run { voice.voiceRoom() }) ?? nil }
+    let callBar = roomView.flatMap(Translate.callBar)
     var next = Translate.home(home, status: status, instance: instance.host)
     next.sheet = self.home.state.sheet
+    next.callBar = callBar
+    next.callLost = callBar == nil ? lost.map { CallLost(room: $0.room, dropped: true) } : nil
     (next.restored, next.hasGaps, next.noArchive) = restored(status.restore)
     self.home.state = next
     var list = Translate.dms(dms, status: status, instance: instance.host, days: days)
     list.sheet = messages.state.sheet
+    list.callBar = callBar
     messages.state = list
+    await showRoom(roomView, on: instance.host)
+    if let preview, place == .voicePreview { await reload(preview) }
+    conversation?.state.callBar = callBar
     if let page = conversation {
       let id = page.state.id.id, offset = days.utcOffsetMinutes
       let view = try? await calls.run { try client.conversation(conversationId: id, utcOffsetMinutes: offset) }
@@ -513,6 +580,13 @@ import ScreenModels
   private func onHome(_ action: HomeAction) {
     switch action {
     case .openChannel(let id): open(id.id, from: .home)
+    case .openVoice(let id): openVoice(id.id)
+    case .openCall: openCall()
+    case .toggleMute: if let room { onRoom(room, .mic) }
+    case .leaveCall: leaveCall()
+    case .rejoin:
+      guard let lost else { return }
+      join(lost.channelId)
     case .tab(let tab): if tab == .messages { place = .messages }
     case .closeSheet: home.state.sheet = nil
     case .closeHistory:
@@ -526,6 +600,9 @@ import ScreenModels
   private func onMessages(_ action: DmsAction) {
     switch action {
     case .open(let id): open(id.id, from: .messages)
+    case .openCall: openCall()
+    case .toggleMute: if let room { onRoom(room, .mic) }
+    case .leaveCall: leaveCall()
     case .tab(let tab): if tab == .home { place = .home }
     case .closeSheet: messages.state.sheet = nil
     case .tryAgain: Task { await refresh() }
@@ -575,6 +652,9 @@ import ScreenModels
       conversation = nil
       Task { _ = try? await calls.run { try client.close(conversationId: id) } }
     case .loadOlder: Task { _ = try? await calls.run { try client.loadEarlier(conversationId: id) } }
+    case .openCall: openCall()
+    case .toggleMute: if let room { onRoom(room, .mic) }
+    case .leaveCall: leaveCall()
     case .atNewest(let isThere):
       atNewest = isThere
       Task { await markReadIfNewest(page) }
@@ -637,4 +717,226 @@ import ScreenModels
     default: break
     }
   }
+}
+
+// MARK: Voice
+
+extension Session {
+  /// Before joining: what the engine has of the channel, which sends nothing. The room of the call in it opens instead.
+  private func openVoice(_ channelId: String) {
+    guard let voice, let instance else { return }
+    belowVoice = place
+    if let room, room.state.id.id == channelId, room.state.end == nil { place = .room; return }
+    let host = instance.host
+    Task {
+      guard let view = try? await calls.run({ try voice.voicePreview(channelId: channelId) }) else { return }
+      let page = Page<VoicePreviewState, PreviewAction>(Translate.preview(view, on: host))
+      page.handle = { [weak self, unowned page] in self?.onPreview(page, $0) }
+      preview = page
+      place = .voicePreview
+    }
+  }
+
+  /// The preview read again; a join under way stays so until the room comes.
+  private func reload(_ page: Page<VoicePreviewState, PreviewAction>) async {
+    guard let voice, let instance else { return }
+    let channelId = page.state.id.id
+    guard let view = try? await calls.run({ try voice.voicePreview(channelId: channelId) }), preview === page else { return }
+    let next = Translate.preview(view, on: instance.host)
+    let joining = page.state.door == .joining && phoneCall?.isLive == true && next.door.isOpen
+    page.state = joining ? VoicePreviewState(id: next.id, room: next.room, server: next.server, people: next.people, door: .joining) : next
+  }
+
+  private func onPreview(_ page: Page<VoicePreviewState, PreviewAction>, _ action: PreviewAction) {
+    switch action {
+    case .back:
+      place = belowVoice
+      preview = nil
+    case .join:
+      guard page.state.door.isOpen else { return }
+      let was = page.state
+      page.state = VoicePreviewState(id: was.id, room: was.room, server: was.server, people: was.people, door: .joining)
+      join(page.state.id.id)
+    case .tryAgain: Task { await reload(page) }
+    default: break
+    }
+  }
+
+  private func join(_ channelId: String) {
+    (leftRoom, lost, home.state.callLost, joining) = (nil, nil, nil, true)
+    Task {
+      await phoneCall?.join(channelId: channelId)
+      await refresh()
+    }
+  }
+
+  private func openCall() {
+    guard room != nil else { return }
+    belowVoice = place
+    place = .room
+  }
+
+  /// Leave: the room goes at once, and the call with it.
+  private func leaveCall() {
+    presses = DockPresses(room: DockState(), after: presses.count)
+    if let room { leftRoom = room.state.id.id }
+    room = nil
+    if place == .room { place = belowVoice }
+    Task { await phoneCall?.leave() }
+  }
+
+  /// The room as the engine has it now, with the phone's route. Its end tells the system's call; while it lives, the system's mute
+  /// shows the engine's.
+  private func showRoom(_ view: RoomView?, on host: String) async {
+    guard let view else {
+      // No call: a room still live goes; one that ended stays until it is closed.
+      if let room, room.state.end == nil {
+        self.room = nil
+        if place == .room { place = belowVoice }
+      }
+      return
+    }
+    guard view.channelId != leftRoom else { return }
+    if view.end == nil { joining = false } else if joining { return }
+    let output = routes?.current ?? .speaker
+    if let room, room.state.id.id == view.channelId {
+      room.state = Translate.room(view, on: host, output: output, sheet: room.state.sheet)
+      presses.read(room.state.dock)
+      draw(on: room)
+    } else {
+      let page = Page<RoomState, RoomAction>(Translate.room(view, on: host, output: output))
+      presses = DockPresses(room: page.state.dock, after: presses.count)
+      page.handle = { [weak self, unowned page] in self?.onRoom(page, $0) }
+      (room, tuned) = (page, [:])
+    }
+    if place == .voicePreview, preview?.state.id.id == view.channelId {
+      place = .room
+      preview = nil
+    }
+    if let end = view.end {
+      if end == .lost, place != .room {
+        lost = (view.channelId, view.room)
+        home.state.callLost = CallLost(room: view.room, dropped: true)
+      }
+      if phoneCall?.isLive == true { await phoneCall?.engineEnded() }
+    } else {
+      await phoneCall?.engineMuted(Translate.systemMuted(view.dock))
+    }
+  }
+
+  /// A press of the dock's: drawn at once, and sent; once the call has taken it the room is drawn again and read anew, as a refused
+  /// press changes nothing the engine would tell.
+  private func press(_ button: DockPresses.Button, on page: Page<RoomState, RoomAction>) {
+    guard page.state.end == nil, let (send, number) = presses.press(button) else { return }
+    draw(on: page)
+    let before = lastPress
+    lastPress = Task {
+      await before?.value
+      switch send {
+      case .mute(let on): await phoneCall?.setMuted(on)
+      case .deafen(let on): await phoneCall?.setDeafened(on)
+      }
+      guard number == presses.count else { return }
+      presses.answered(number)
+      if room === page { draw(on: page) }
+      await refresh()
+    }
+  }
+
+  /// A mute from the lock screen: the room the engine shows is drawn, not a press that waited, and read now.
+  private func mutedOutside() {
+    presses.changedOutside()
+    if let room { draw(on: room) }
+    Task { await refresh() }
+  }
+
+  /// The switches as the presses leave them; the rest of the dock (the output) is the page's own.
+  private func draw(on page: Page<RoomState, RoomAction>) {
+    let drawn = presses.drawn
+    (page.state.dock.mic, page.state.dock.deafened) = (drawn.mic, drawn.deafened)
+  }
+
+  private func onRoom(_ page: Page<RoomState, RoomAction>, _ action: RoomAction) {
+    let channelId = page.state.id.id
+    switch action {
+    case .back: place = belowVoice
+    // Only the person's own switch: no microphone, or a moderator's mute or deafen, is not theirs to open (DockState.micPress).
+    case .mic, .magicTap: press(.microphone, on: page)
+    case .deafen: press(.headset, on: page)
+    case .leave: leaveCall()
+    case .outputs: if let routes { page.state.sheet = .outputs(routes.outputs()) }
+    case .pickOutput(let id):
+      routes?.choose(id)
+      page.state.sheet = nil
+      if let routes { page.state.dock.output = routes.current }
+    case .moreOutputs:
+      guard let routes else { return }
+      // A picker that will not open leaves the sheet, without the way that did nothing.
+      if routes.more() { page.state.sheet = nil } else { page.state.sheet = .outputs(OutputState(outputs: routes.outputs().outputs, more: false)) }
+    case .openPerson(let id):
+      guard let person = page.state.drawn.first(where: { $0.id == id }) else { return }
+      let mine = tuned[id.id] ?? (100, false)
+      page.state.sheet = .personMenu(person: person, volume: mine.volume, mutedForMe: mine.mutedForMe)
+    case .volume(let id, let percent):
+      let percent = min(max(percent, 0), 200)
+      tuned[id.id, default: (100, false)].volume = percent
+      if case .personMenu(let person, _, let muted) = page.state.sheet { page.state.sheet = .personMenu(person: person, volume: percent, mutedForMe: muted) }
+      guard let voice else { return }
+      let personId = id.id
+      Task { _ = try? await calls.run { try voice.voicePersonVolume(personId: personId, percent: UInt32(percent)) } }
+    case .muteForMe(let id, let on):
+      tuned[id.id, default: (100, false)].mutedForMe = on
+      if case .personMenu(let person, let volume, _) = page.state.sheet { page.state.sheet = .personMenu(person: person, volume: volume, mutedForMe: on) }
+      guard let voice else { return }
+      let personId = id.id
+      Task { _ = try? await calls.run { try voice.voiceMuteForMe(personId: personId, on: on) } }
+    case .closeSheet: page.state.sheet = nil
+    case .rejoin, .moveBack: join(channelId)
+    case .close:
+      leftRoom = channelId
+      room = nil
+      place = belowVoice
+    // The system's settings of this app, where the microphone is allowed.
+    case .openSettings: if let settings = URL(string: "app-settings:") { opens(settings) }
+    default: break
+    }
+  }
+
+  /// The route changed (AVAudioSession): the dock and an open Outputs sheet show the new one.
+  public func routesChanged() {
+    guard let room, let routes else { return }
+    room.state.dock.output = routes.current
+    if case .outputs = room.state.sheet { room.state.sheet = .outputs(routes.outputs()) }
+  }
+}
+
+/// A voice call keeps the engine running in the background; its end there stops it, within the time the system gives for that.
+extension Session: CallLife {
+  public func callStarted() { holdsCall = true }
+
+  public func callEnded() async {
+    holdsCall = false
+    joining = false
+    if let preview, place == .voicePreview { await reload(preview) }
+    guard inBackground else { return }
+    let token = backgroundTime.begin()
+    await background()
+    backgroundTime.end(token)
+  }
+
+  /// The running client's voice calls, nil without a client or where it has none.
+  public var voice: (any VoiceCalls)? { client as? any VoiceCalls }
+}
+
+/// The time the system gives the app to finish once it is out of sight.
+@MainActor public protocol BackgroundTime {
+  func begin() -> Int
+  func end(_ token: Int)
+}
+
+/// No such time asked for: tests, and where a stop does not need it.
+public struct NoBackgroundTime: BackgroundTime {
+  public init() {}
+  public func begin() -> Int { 0 }
+  public func end(_ token: Int) {}
 }

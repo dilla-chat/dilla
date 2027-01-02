@@ -50,7 +50,7 @@ class AdapterTest {
     @Test fun homeAndItsChannels() {
         val badge = chat.dilla.engine.Badge(3u, 1u)
         for (kind in chat.dilla.engine.ChannelKind.entries) {
-            val home = chat.dilla.engine.HomeView(true, listOf(chat.dilla.engine.ServerView("s1", "Dilla", badge, listOf(chat.dilla.engine.ChannelView("c1", "general", kind, "k1", 7u, true, badge)))), badge).mine()
+            val home = chat.dilla.engine.HomeView(true, listOf(chat.dilla.engine.ServerView("s1", "Dilla", badge, listOf(chat.dilla.engine.ChannelView("c1", "general", kind, "k1", 7u, true, badge)))), badge, emptyList()).mine()
             assertEquals(HomeView(true, listOf(ServerView("s1", "Dilla", Badge(3, 1), listOf(ChannelView("c1", "general", home.servers[0].channels[0].kind, "k1", 7, true, Badge(3, 1))))), Badge(3, 1)), home)
             same(kind, home.servers[0].channels[0].kind)
         }

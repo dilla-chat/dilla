@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
+import { DIAG, TELECOM, buildsPalette, isPinnedCallKit, isPinnedTelecom, keysRows, check, checkSettings, checkShipping, madeByATool, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -52,6 +52,12 @@ test('a text in a view is refused', () => {
     rmSync(folder, { recursive: true });
   }
   assert.equal(spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' }).status, 0);
+});
+
+test('the call\'s test hooks are given by tests alone', () => {
+  refused('kt', /test hook/, ['system.beforeAddCall = { gate.await() }', 'app.voice.system.startService = { _, _ -> }', 'fun f() { beforeAddCall={} }']);
+  allowed('kt', ['internal var beforeAddCall: suspend () -> Unit = {}', 'internal var startService: (Context, Intent) -> Unit = { context, intent -> context.startForegroundService(intent) }', 'context.startService(intent)', 'val same = startService == other', '// beforeAddCall = {}']);
+  assert.deepEqual(check('app.voice.system.beforeAddCall = { }', 'kt', { testCode: true }), []);
 });
 
 test('every phone source is read, by the rules of its place, and a new folder by all of them', () => {
@@ -221,6 +227,61 @@ test('a log call is refused', () => {
   assert.equal(check('print("one")', 'swift', { rules: 'code' }).length, 1);
 });
 
+test('the app logs through Diag alone: a code, in a debug build (phone voice plan, section 6)', () => {
+  const app = { rules: rulesOf('clients/android/app/src/main/kotlin/chat/dilla/app/Session.kt') };
+  const ios = { rules: rulesOf('clients/ios/App/Dilla/Root.swift') };
+  // In the app's own files every log call is refused: Kotlin Log, println, Timber; Swift print, os_log, Logger, NSLog.
+  for (const source of ['Log.d("dilla", channelId)', 'println(name)', 'Timber.d(name)', 'android.util.Log.i(a, b)']) {
+    const found = check(source, 'kt', app);
+    assert.equal(found.length, 1, source);
+    assert.match(found[0].what, /log call.*Diag/, source);
+  }
+  for (const source of ['print(name)', 'os_log("%@", name)', 'Logger().info("\\(id)")', 'NSLog(name)']) {
+    const found = check(source, 'swift', ios);
+    assert.ok(found.some(({ what }) => /log call/.test(what)), `${source}: ${JSON.stringify(found)}`);
+  }
+  // A call of Diag names a code and nothing else.
+  assert.deepEqual(check('Diag.note(DiagCode.VoiceJoinFailed)', 'kt', app), []);
+  assert.deepEqual(check('Diag.note(.voiceJoinFailed)', 'swift', { rules: 'code' }), []);
+  for (const [source, language] of [['Diag.note(DiagCode.valueOf(name))', 'kt'], ['Diag.note(code(channelId))', 'kt'], ['Diag.note(DiagCode(rawValue: name)!)', 'swift']]) {
+    assert.ok(check(source, language, { rules: 'code' }).some(({ what }) => /Diag\.note takes a DiagCode/.test(what)), source);
+  }
+  // Diag itself: the real ones pass, and each way out of the rules is refused.
+  assert.deepEqual([...DIAG], ['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const [kt, swift] = [...DIAG].map((path) => readFileSync(join(root, path), 'utf8'));
+  const diag = (source, language) => check(source, language, { rules: 'code', diag: true }).map(({ what }) => what);
+  assert.deepEqual(diag(kt, 'kt'), []);
+  assert.deepEqual(diag(swift, 'swift'), []);
+  const wrong = (source, language, what) => assert.ok(diag(source, language).some((w) => what.test(w)), `${what}: ${source}`);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d', 'Log.d'), 'kt', /outside the debug build/);
+  // Review of E3+L1 (I1): a log switched at run time is refused, in each of the ways found passing a runtime switch.
+  const switched = kt.replace('object Diag {', 'object Diag {\n    @Volatile\n    private var on = false\n\n    fun start(debuggable: Boolean) {\n        on = debuggable\n    }\n');
+  wrong(switched, 'kt', /state in Diag/);
+  wrong(switched, 'kt', /takes a DiagCode/);
+  wrong(switched.replace('private var on = false', 'private var on = true'), 'kt', /state in Diag/);
+  wrong(switched.replace('if (BuildConfig.DEBUG) Log.d', 'if (on) Log.d'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (on) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG) Log.d("dilla", code.name)', 'if (BuildConfig.DEBUG) {}; Log.d("dilla", code.name)'), 'kt', /outside the debug build/);
+  wrong(kt.replace('if (BuildConfig.DEBUG)', 'if ((flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)'), 'kt', /state in Diag/);
+  assert.ok(check('Diag.start(true)', 'kt', app).some(({ what }) => /nothing but note/.test(what)));
+  assert.ok(check('Diag.start(true)', 'swift', { rules: 'code' }).some(({ what }) => /nothing but note/.test(what)));
+  // Review of E3+L1 (M2): Diag's own log says the code's name and nothing else.
+  wrong(kt.replace('code.name)', 'code.name + channelId)'), 'kt', /saying more than the code/);
+  wrong(kt.replace('Log.d("dilla", code.name)', 'Log.d("dilla", "$code")'), 'kt', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public', 'name, privacy: .public'), 'swift', /saying more than the code/);
+  wrong(swift.replace('code.rawValue, privacy: .public)', 'code.rawValue, privacy: .public) \\(id)'), 'swift', /saying more than the code/);
+  wrong(swift.replace('enum Diag {', 'enum Diag {\n    static var on = false'), 'swift', /state in Diag/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(code: DiagCode, name: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('fun note(code: DiagCode)', 'fun note(text: String)'), 'kt', /takes a DiagCode/);
+  wrong(kt.replace('enum class DiagCode {', 'enum class DiagCode(val text: String) {'), 'kt', /holds a value/);
+  wrong(kt.replace('enum class DiagCode', 'enum class Codes'), 'kt', /without its DiagCode/);
+  wrong(swift.replace('#if DEBUG', '#if true'), 'swift', /outside the debug build/);
+  wrong(swift.replace('static func note(_ code: DiagCode)', 'static func note(_ text: String)'), 'swift', /takes a DiagCode/);
+  wrong(swift.replace('case audioRouteChanged', 'case audioRouteChanged(String)'), 'swift', /holds a value/);
+  wrong(`${swift}\nfunc more() { print("x") }\n`, 'swift', /outside the debug build/);
+});
+
 test('a network import is refused', () => {
   refused('kt', /network/, ['import java.net.URL', 'import okhttp3.OkHttpClient', 'val a = java.net.Socket()', 'import javax.net.ssl.SSLSocket', 'import io.ktor.client.HttpClient', 'import android.webkit.WebView']);
   refused('swift', /network/, ['import Network', '@preconcurrency import Network', 'URLSession.shared.data(from: a)', 'let r = URLRequest(url: a)', 'import WebKit', 'AsyncImage(url: a)']);
@@ -254,8 +315,24 @@ test('no setting of an app brings such a player or loader, or lets sound go on i
   for (const modes of ['[audio]', '[fetch, audio]', '\n  - fetch\n  - audio', '\n  - "audio"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
   assert.deepEqual(settings('project.yml', 'INFOPLIST_KEY_UIBackgroundModes: audio'), [1]);
   assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
+  // The iPhone app's own: a voice call goes on in the background (its players stay refused by their own rule). No other target's.
+  const targets = (dilla, host) => `targets:\n  Dilla:\n    info:\n      properties:\n        UIBackgroundModes: [${dilla}]\n  TestHost:\n    info:\n      properties:\n        UIBackgroundModes: [${host}]\n`;
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio', 'fetch')), [], 'the app that ships');
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('fetch', 'audio')), [9], 'no other target block of the project (the test host reads Dilla/Info.plist, never archived)');
+  assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2], 'outside the Dilla target');
+  assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio'])), []);
+  assert.deepEqual(settings('clients/ios/Gallery/project.yml', 'a: 1\nUIBackgroundModes: [audio]'), [2]);
+  // voip (CallKit refuses a call request of an app without it) by the same rule: the Dilla target's alone.
+  assert.deepEqual([['voip'], ['fetch', 'voip'], ['audio', 'voip']].map((modes) => settings('Info.plist', plist(modes)).length), [1, 1, 1]);
+  for (const modes of ['[voip]', '[fetch, voip]', '\n  - fetch\n  - voip', '\n  - "voip"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio, voip', 'fetch')), [], 'the app that ships, with CallKit');
+  assert.deepEqual(settings('clients/ios/App/project.yml', targets('audio', 'voip')), [9], 'voip in the test host');
+  assert.deepEqual(settings('clients/ios/App/project.yml', 'a: 1\nUIBackgroundModes: [voip]'), [2], 'voip outside the Dilla target');
+  assert.deepEqual(settings('clients/ios/App/Dilla/Info.plist', plist(['audio', 'voip'])), []);
+  assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [voip]\nUIBackgroundModes: [fetch]\nname: voip'), []);
   assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
-  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:name=".VoiceCallService" android:foregroundServiceType="microphone" />'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), [1], 'the microphone in the background is the call\'s service alone');
   assert.deepEqual(settings('AndroidManifest.xml', '<activity\n android:supportsPictureInPicture="true" />'), [2]);
   assert.deepEqual(settings('AndroidManifest.xml', '<activity android:supportsPictureInPicture="false" />'), []);
 });
@@ -333,7 +410,89 @@ test('nothing of the app is on the lock screen or in a notification before M4', 
   assert.deepEqual(checkSettings('<application>\n<!-- <activity android:exported="true"> -->', 'AndroidManifest.xml'), []);
   assert.ok(check('class Service: UNNotificationServiceExtension {}', 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')));
   assert.deepEqual(check('val CXY = 1', 'swift', { rules: 'code' }), []);
+  // The voice call's CallKit, in its one file: the system's call, with the one generic name and nothing of a channel, a server or a person.
+  const callKit = 'let c = CXProviderConfiguration(); let provider = CXProvider(configuration: c)\nlet handle = CXHandle(type: .generic, value: Self.name)\nupdate.localizedCallerName = Self.name\nc.includesCallsInRecents = false\nc.supportsVideo = false';
+  assert.deepEqual(check(callKit, 'swift', { rules: 'code', callKit: true }), []);
+  assert.ok(check(callKit, 'swift', { rules: 'code' }).length > 0, 'CallKit anywhere else');
+  const ck = (wrong) => check(`${callKit}\n${wrong}`, 'swift', { rules: 'code', callKit: true }).filter(({ what }) => what.startsWith('CallKit')).map(({ line }) => line);
+  for (const wrong of ['CXHandle(type: .generic, value: room.title)', 'update.localizedCallerName = person.name', 'c.includesCallsInRecents = true', 'c.supportsVideo = true', 'c.supportsVideo = on',
+    'CXHandle(type: .phoneNumber, value: Self.name)', 'CXHandle.init(type: .generic, value: room.title)', 'let h: CXHandle = .init(type: .generic, value: room.title)',
+    'update.localizedCallerName = Self.name + room.title', 'update[keyPath: \\.localizedCallerName] = room.title', 'let c = CXProviderConfiguration(localizedName: room.title)',
+    'start.contactIdentifier = person.id', 'start.isVideo = true', 'update.hasVideo = true', 'update.remoteHandle = handle', 'let s = CXStartCallAction(call: id, handle: h)',
+    'typealias Update = CXCallUpdate', 'let name = room.title', 'func f(name: String) {}', 'list.map { name in name }'])
+    assert.deepEqual(ck(wrong), [6], wrong);
+  assert.deepEqual(ck('update.localizedCallerName = Self.name;'), [], 'the constant, ended');
+  assert.deepEqual(ck('private static let name = Words.callsystemDillaVoice()'), [], 'the one name, the design\'s word');
+  // The re-review's probes: a name made of more, a line that goes on, a second configuration, the system's pictures and sounds.
+  for (const wrong of ['private static let name = Words.callsystemDillaVoice() + Self.room', 'private static let name = Words.callName()',
+    'c.iconTemplateImageData = data', 'c.ringtoneSound = "ring.caf"', 'provider.configuration = other'])
+    assert.deepEqual(ck(wrong), [6], wrong);
+  assert.deepEqual(ck('update.localizedCallerName = Self.name\n  + Self.room'), [6], 'a line that goes on');
+  assert.deepEqual(ck('let start = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: Self.name)\n  .appending(room))'), [6], 'a call that goes on');
+  assert.deepEqual(ck('let other = CXProviderConfiguration()'), [6], 'one configuration only: the other may have Recents on');
+  // The file is pinned: any other text than the reviewed one is refused, whatever the rules above let through.
+  const file = readFileSync(new URL('../clients/ios/App/Dilla/Voice/CallKitSystem.swift', import.meta.url), 'utf8');
+  assert.equal(isPinnedCallKit(file), true);
+  assert.equal(isPinnedCallKit(file.replaceAll('\n', '\r\n')), true, 'line endings are not content');
+  assert.equal(isPinnedCallKit(file + '\n// x'), false);
+  // In the whole app: CallKit from its one file only, and nothing that reaches a property or a class by its name.
+  for (const reached of ['import CallKit', 'u.setValue(x, forKey: "localizedCallerName")', 'let v = u.value(forKey: "k")', 'let s = NSSelectorFromString("a")', 'let c = NSClassFromString("CXCallUpdate")', 'o.perform(#selector(f))', 'o.perform(Selector(("f")))'])
+    assert.ok(check(reached, 'swift', { rules: 'code', app: true }).some(({ what }) => what.startsWith('the app')), reached);
+  assert.deepEqual(check('w.system.perform(.end(id))', 'swift', { rules: 'code', app: true }), [], 'a method of its own named perform');
+  assert.deepEqual(check(callKit.replace('c.includesCallsInRecents = false', 'c.maximumCallGroups = 1'), 'swift', { rules: 'code', callKit: true }).filter(({ what }) => what.startsWith('CallKit')).length, 1, 'Recents are on unless turned off');
+  // Elsewhere nothing reaches what CallKit shows, not even through a name of another.
+  for (const elsewhere of ['update.localizedCallerName = room.title', 'u.remoteHandle = h', 'start.contactIdentifier = id', 'let c = Config(localizedName: x)'])
+    assert.ok(check(elsewhere, 'swift', { rules: 'code' }).some(({ what }) => what.startsWith('what CallKit shows')), elsewhere);
+  // The voice call's files draw nothing.
+  for (const drawn of ['import SwiftUI', 'struct Dock: View {}']) assert.ok(check(drawn, 'swift', { rules: 'code', voice: true }).some(({ what }) => what.startsWith('the voice call')), drawn);
+  assert.ok(check('let center = UNUserNotificationCenter.current()', 'swift', { rules: 'code', callKit: true }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'a notification stays refused there');
   assert.deepEqual(check('val notified = false', 'kt', { rules: 'code' }), []);
+});
+
+test('the Android call speaks to Telecom and posts its notification from its one file, with the one name', () => {
+  const telecom = [
+    'import androidx.core.telecom.CallsManager',
+    'val attributes = CallAttributesCompat(getString(ScreensR.string.callsystem_dilla_voice), ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)',
+    'val name = Person.Builder().setName(getString(ScreensR.string.callsystem_dilla_voice)).build()',
+    'val public = NotificationCompat.Builder(this, CHANNEL).setContentTitle(getString(ScreensR.string.voice_dock_connected)).build()',
+    'val b = NotificationCompat.Builder(this, CHANNEL).setStyle(NotificationCompat.CallStyle.forOngoingCall(name, leave)).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)',
+    'ServiceCompat.startForeground(this, 1, n, t); getSystemService(NotificationManager::class.java).notify(1, n)',
+  ].join('\n');
+  assert.deepEqual(check(telecom, 'kt', { rules: 'code', telecom: true }), []);
+  assert.ok(check(telecom, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), 'Telecom anywhere else');
+  assert.deepEqual(rulesOf(TELECOM), 'code');
+  const tc = (wrong) => check(`${telecom}\n${wrong}`, 'kt', { rules: 'code', telecom: true }).map(({ line }) => line);
+  for (const wrong of ['val a = CallAttributesCompat(room.name, ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)', 'val p = Person.Builder().setName(person.name).build()',
+    'val p = Person.Builder().setName(getString(ScreensR.string.callsystem_dilla_voice)).setIcon(icon).build()', 'b.setLargeIcon(picture)', 'b.setContentText(room.name)',
+    'b.setSubText(server.name)', 'b.setFullScreenIntent(i, true)', 'b.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)', 'extras.putBoolean(PhoneAccount.EXTRA_LOG_SELF_MANAGED_CALLS, true)',
+    'b.setStyle(NotificationCompat.CallStyle.forIncomingCall(name, a, b))', 'b.setContentTitle(room.name)', 'val t = getSystemService(TelecomManager::class.java)', 'b.addPerson(p)'])
+    assert.ok(tc(wrong).includes(7), wrong);
+  // The call is added once, and the notification is private with its public version.
+  assert.ok(check(`${telecom}\nval again = CallAttributesCompat(getString(ScreensR.string.callsystem_dilla_voice), ADDRESS, CallAttributesCompat.DIRECTION_OUTGOING)`, 'kt', { rules: 'code', telecom: true }).length > 0);
+  assert.ok(check(telecom.replace('.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)', ''), 'kt', { rules: 'code', telecom: true }).length > 0);
+  assert.ok(check(telecom.replace('.setPublicVersion(public)', ''), 'kt', { rules: 'code', telecom: true }).length > 0);
+  // What stays refused there too: the lock screen itself.
+  assert.ok(check('activity.setShowWhenLocked(true)', 'kt', { rules: 'code', telecom: true }).some(({ what }) => what.startsWith('the lock screen or a notification')));
+  // Past the words: the platform's Telecom, a channel, a bare Notification, a service or a class reached by its name, anywhere else.
+  for (const elsewhere of ['import android.telecom.TelecomManager', 'val d = android.telecom.DisconnectCause(1)', 'val c = NotificationChannel(id, name, 3)', 'val n = android.app.Notification()', 'val n = Notification(1, null, 0)',
+    'val m = getSystemService(Context.NOTIFICATION_SERVICE)', 'val t = getSystemService(Context.TELECOM_SERVICE)', 'val m = getSystemService("notification")', 'val t = context.getSystemService("telecom")',
+    'val c = Class.forName("android.telecom.TelecomManager")', 'val c = Class.forName("androidx.core.app.NotificationCompat")'])
+    assert.ok(check(elsewhere, 'kt', { rules: 'code' }).some(({ what }) => what.startsWith('the lock screen or a notification')), elsewhere);
+  for (const fine of ['val c = Class.forName("androidx.compose.ui.node.LayoutNode")', '// getSystemService("notification") is refused', 'val n: android.app.Notification = build()', 'val notices = Notices()'])
+    assert.deepEqual(check(fine, 'kt', { rules: 'code' }), [], fine);
+  assert.deepEqual(check('import android.telecom.DisconnectCause\nval c = NotificationChannel(a, b, 3)', 'kt', { rules: 'code', telecom: true }).filter(({ what }) => what.startsWith('the lock screen')), [], 'there they are its own');
+  assert.ok(check('val m = getSystemService("notification")', 'kt', { rules: 'code', telecom: true }).length > 0, 'by its name not even there');
+  // One service keeps the microphone or a call: VoiceCallService, once.
+  const service = '<service android:name=".VoiceCallService" android:exported="false" android:foregroundServiceType="phoneCall|microphone" />';
+  assert.deepEqual(checkSettings(`<application>\n${service}`, 'AndroidManifest.xml'), []);
+  assert.equal(checkSettings(`<application>\n${service}\n<service android:name=".Other" android:foregroundServiceType="microphone" />`, 'AndroidManifest.xml').length, 1);
+  assert.equal(checkSettings('<application>\n<service android:name=".Other" android:foregroundServiceType="phoneCall" />', 'AndroidManifest.xml').length, 1);
+  assert.deepEqual(checkSettings('<application>\n<service android:name=".Sync" android:foregroundServiceType="dataSync" />', 'AndroidManifest.xml'), []);
+  // The file is pinned.
+  const file = readFileSync(new URL(`../${TELECOM}`, import.meta.url), 'utf8');
+  assert.equal(isPinnedTelecom(file), true);
+  assert.equal(isPinnedTelecom(file + '\n// x'), false);
+  assert.deepEqual(check(file, 'kt', { rules: 'code', telecom: true }), []);
 });
 
 
@@ -347,7 +506,7 @@ test('the iPhone app that ships takes nothing that a test asks for', () => {
   assert.deepEqual(whats(checkShipping(linked, {})), ['the app that ships takes StandInEngine', 'the app that ships takes ScreenFixtures']);
   assert.deepEqual(whats(checkShipping(project.replace('      - Dilla\n      - path', '      - Dilla\n      - TestHost\n      - path'), {})), ['the app that ships takes TestHost']);
   // The switches, the stand-in, and the test host outside its condition.
-  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
+  for (const source of ['if arguments.contains("-asNew") { wipe() }', 'if arguments.contains("-standIn") { use() }', 'if arguments.contains("-voiceFactoryCheck") { check() }', 'import StandInEngine', 'return StandIn(keys: keys)', 'import ScreenFixtures'])
     assert.equal(checkShipping(project, { 'A.swift': source }).length, 1, source);
   assert.deepEqual(whats(checkShipping(project, { 'A.swift': 'let a = TestHost.engine(keys, arguments, root: root)' })), ['the test host is reached outside #if TEST_HOST']);
   // In a comment, or inside #if TEST_HOST, it is not built into the app.

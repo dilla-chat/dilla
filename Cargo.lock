@@ -2117,6 +2117,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dilla-call-session"
+version = "0.1.0"
+dependencies = [
+ "dilla-call-session",
+ "dilla-client",
+ "dilla-core",
+ "dilla-media",
+ "dilla-testkit",
+ "hmac 0.13.0",
+ "log",
+ "serde_json",
+ "sha1 0.11.0",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "dilla-client"
 version = "0.1.0"
 dependencies = [
@@ -2215,6 +2232,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "block2 0.6.2",
+ "dilla-call-session",
  "dilla-client",
  "dilla-core",
  "dilla-desktop",

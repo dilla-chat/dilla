@@ -2,7 +2,7 @@
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
- * taken by hand (R.string, stringResource), a tap without a role, a log call, the network, and what tells the phone which file
+ * taken by hand (R.string, stringResource), a tap without a role, a log call (but in Diag: see below), the network, and what tells the phone which file
  * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader). For the last it reads the settings of
  * the apps too: what Gradle and Swift packages bring in, Info.plist and what it is made from, and the manifests.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
@@ -14,6 +14,11 @@
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
  *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
+ *   - The one log is Diag (clients/android/app/…/Diag.kt, clients/ios/App/Dilla/Diag.swift; phone voice plan, section 6): it
+ *     logs only in a debug build, as fixed when the app is built (Kotlin: `if (BuildConfig.DEBUG) Log.d("dilla", code.name)`
+ *     as one statement; Swift: `code.rawValue` inside `#if DEBUG`), holds no state that could turn it on, and takes a DiagCode
+ *     alone, an enum with no value of its own, never a name, an id or an error's text. A call of it anywhere names a DiagCode
+ *     case, nothing else.
  *   - What the generator wrote for the views is left out, file by file.
  *   - No file that a tool makes for one person or one Mac is in git: Xcode's per-user state (it names devices) and what
  *     generate.sh writes. Ignoring them is not enough, as `git add -f` takes them anyway.
@@ -21,6 +26,7 @@
  * `node scripts/check-phone-sources.mjs [folder…]`: all rules for these folders; without one, all of the above. Exit 1 on a finding.
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +40,8 @@ const RULES = [
   // The app: its models, the engine's adapter and the activity that hosts the screens draw nothing themselves.
   ['clients/android/app/src/test/', 'code'],
   ['clients/android/app/src/androidTest/', 'code'],
+  // The instrumented test of the release as R8 shrinks it (-PdillaReleaseTest): it draws nothing either.
+  ['clients/android/app/src/androidTestProbe/', 'code'],
   ['clients/android/app/src/main/kotlin/chat/dilla/app/', 'code'],
   // The engine's module: its Kotlin is generated outside the repository, and its own tests draw nothing.
   ['clients/android/engine/', 'code'],
@@ -45,9 +53,73 @@ const RULES = [
   ['clients/ios/PhoneClient/', 'code'],
   ['clients/ios/App/WalkUITests/', 'code'],
   ['clients/ios/App/Dilla/DillaApp.swift', 'code'],
+  // A voice call's CallKit and audio session: they draw nothing.
+  ['clients/ios/App/Dilla/Voice/', 'code'],
+  // The app's one log draws nothing.
+  ['clients/ios/App/Dilla/Diag.swift', 'code'],
   ['clients/ios/App/TestHost/', 'code'],
   ['clients/ios/DillaUI/Package.swift', 'code'],
 ];
+/** The one file of the iPhone app that may speak to CallKit (the phone voice plan: CallKit now), under CALLKIT_ONLY below. */
+export const CALLKIT = 'clients/ios/App/Dilla/Voice/CallKitSystem.swift';
+/** The iPhone app's Info.plist, made from the Dilla target's block of App/project.yml: there alone a voice call goes on in the background. */
+const CALLS_IN_BACKGROUND = /(?:^|\/)clients\/ios\/App\/Dilla\/Info\.plist$/;
+const APP_PROJECT = /(?:^|\/)clients\/ios\/App\/project\.yml$/;
+/** The Dilla target's block of App/project.yml, as checkShipping finds it: [from, to), or null. */
+function dillaTarget(project) {
+  const start = project.search(/^ {2}Dilla:\s*$/m);
+  if (start < 0) return null;
+  const end = project.slice(start + 1).search(/^ {2}\S[^\n]*:\s*$/m);
+  return [start, end < 0 ? project.length : start + 1 + end];
+}
+/**
+ * What CallKit may be told in that file: its one generic handle and caller name, `Self.name` (a word of the design, declared once),
+ * never a channel's, a server's or a person's, nor a contact; Recents turned off (they are on unless turned off), never video, and
+ * no other name for a CallKit type that another file could use.
+ */
+const CALLKIT_ONLY = /\bCXHandle\b(?!\(type:\s*\.generic,\s*value:\s*Self\.name\))|\blocalizedCallerName\b(?!\s*=\s*Self\.name\s*(?:;|\n|$))|\bremoteHandle\b(?!\s*=\s*CXHandle\(type:\s*\.generic,\s*value:\s*Self\.name\)\s*(?:;|\n|$))|\blocalizedName\b(?!\s*[:=]\s*Self\.name\s*[)\n;])|\bcontactIdentifier\b|\bincludesCallsInRecents\b(?!\s*=\s*false\b)|\b(?:supportsVideo|isVideo|hasVideo)\b(?!\s*=\s*false\b)|\btypealias\s+\w+\s*=\s*CX|\bhandle\s*:(?!\s*CXHandle\()|\b(?:let|var|func|case)\s+name\b|\bname\s*:\s*[A-Za-z([]|\bname\s+in\b/g;
+const THE_NAME = /\bprivate\s+static\s+let\s+name\s*=\s*Words\.callsystemDillaVoice\(\)[ \t]*(?=;|\n|$)/;
+/** More of the rules in that file, beyond one expression: a line that goes on after the name, a configuration given afterwards, the system's pictures and sounds. */
+const CALLKIT_MORE = /\bSelf\.name\b[^\n]*\n\s*[+.?&|]|\.configuration\s*=|\b(?:iconTemplateImageData|ringtoneSound)\b/g;
+/**
+ * The reviewed text of CALLKIT, SHA-256 with its line endings made \n: the rules above are a first layer, this the one that holds. A change
+ * of that file changes this in the same commit, where a reviewer sees both.
+ */
+export const CALLKIT_PIN = 'ab13280cdc3e9c91801e516ca3279b25d64eedc0de66f7cf7dc1091b65522904';
+export const isPinnedCallKit = (source) => createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('hex') === CALLKIT_PIN;
+/** In the whole iPhone app (clients/ios/App): CallKit from its one file, and nothing that reaches a property, a method or a class by its name. */
+const BY_NAME = /\bimport\s+CallKit\b|\bsetValue\s*\(|\bvalue\s*\(\s*forKey\b|\bNS(?:Selector|Class)FromString\b|\bperform\s*\(\s*(?:#selector|Selector\s*\()/g;
+const CALLKIT_SAYS = 'CallKit is told the one generic name and nothing of a channel, a server or a person; no Recents, no video';
+/** What CallKit shows, reached from any file but CallKitSystem.swift. */
+const CALLKIT_SHOWS = /\b(?:localizedCallerName|remoteHandle|contactIdentifier)\b|\blocalizedName\s*[:=]/g;
+/**
+ * The one file of the Android app that may speak to Telecom, run the call's foreground service and post a notification (the phone voice
+ * plan, task A4): Core-Telecom's call and the CallStyle notification, under TELECOM_ONLY below and pinned by TELECOM_PIN, as CALLKIT is.
+ */
+export const TELECOM = 'clients/android/app/src/main/kotlin/chat/dilla/app/VoiceCallService.kt';
+/** The design's one name for every call, as that file takes it. */
+const THE_WORD = String.raw`getString\(ScreensR\.string\.callsystem_dilla_voice\)`;
+/**
+ * What Telecom and the notification may be told there: the one name, the one address, an outgoing audio call; a person who is that name and
+ * nothing more; no picture, no text beside it, no call log, no video, nothing public on the lock screen.
+ */
+const TELECOM_ONLY = new RegExp([
+  String.raw`\bCallAttributesCompat\s*\((?!\s*${THE_WORD}\s*,\s*ADDRESS\s*,\s*CallAttributesCompat\.DIRECTION_OUTGOING\s*\))`,
+  String.raw`\bPerson\.Builder\s*\(\s*\)(?!\.setName\(${THE_WORD}\)\.build\(\))`,
+  String.raw`\bsetStyle\s*\((?!NotificationCompat\.CallStyle\.forOngoingCall\(name,\s*leave\)\))`,
+  String.raw`\bsetContentTitle\s*\((?!getString\(ScreensR\.string\.voice_dock_connected\)\))`,
+  String.raw`\b(?:setLargeIcon|setIcon|IconCompat|setUri|setKey|addPerson|setFullScreenIntent|setContentText|setSubText|setTicker|setContentInfo|setLocusId|setShortcutId|EXTRA_LOG_SELF_MANAGED_CALLS|CALL_TYPE_VIDEO_CALL|SUPPORTS_STREAM|SUPPORTS_TRANSFER|VISIBILITY_PUBLIC|VISIBILITY_SECRET|setLockscreenVisibility|forIncomingCall|forScreeningCall|PhoneAccount\w*|TelecomManager|ConnectionService)\b`,
+].join('|'), 'g');
+const TELECOM_SAYS = 'Telecom and the notification are told the one name and nothing of a channel, a server or a person; no picture, no call log, private on the lock screen';
+/** What that file may use of what LOCK_SCREEN refuses everywhere else. */
+const TELECOM_MAY = /^(?:NotificationCompat|NotificationManager|NotificationChannel|CallStyle|startForeground|androidx\.core\.telecom|android\.telecom)$/;
+/** What reaches Telecom or a notification by its name, past the words above (a class or a service named in a text): refused in every Android file. */
+const ANDROID_BY_NAME = /\bClass\.forName\s*\(\s*"(?:android\.telecom|androidx\.core\.telecom|android\.app\.Notification|androidx\.core\.app\.Notification)|\bgetSystemService\s*\(\s*"(?:notification|telecom)"/g;
+/** The reviewed text of TELECOM, as CALLKIT_PIN. */
+export const TELECOM_PIN = 'f4b5f6b624535782281bcbad70e53801daa88888013ee850b7b593d67025503d';
+export const isPinnedTelecom = (source) => createHash('sha256').update(source.replace(/\r\n?/g, '\n')).digest('hex') === TELECOM_PIN;
+/** The one file of each phone that may log (the rules above). */
+export const DIAG = new Set(['clients/android/app/src/main/kotlin/chat/dilla/app/Diag.kt', 'clients/ios/App/Dilla/Diag.swift']);
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
@@ -275,16 +347,17 @@ const KEEPS_OR_TELLS = {
 const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
 /** What puts the app on the lock screen or into a notification. Calls come to both with M4, with the boards' words only: the name, never a picture or a message. */
 const LOCK_SCREEN = {
-  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|\bandroidx\.core\.telecom\b/g,
+  kt: /\b(?:setShowWhenLocked|setTurnScreenOn|requestDismissKeyguard|FLAG_SHOW_WHEN_LOCKED|FLAG_TURN_SCREEN_ON|FLAG_DISMISS_KEYGUARD|setFullScreenIntent|NotificationCompat|NotificationManager(?:Compat)?|NotificationChannel(?:Compat|Group)?|NOTIFICATION_SERVICE|TELECOM_SERVICE|CallStyle|ConnectionService|TelecomManager|PhoneAccount\w*|startForeground|RemoteViews|setLockscreenVisibility|VISIBILITY_PUBLIC)\b|\bNotification\.Builder\b|(?<![\w.])(?:android\.app\.)?Notification\s*\(|\bandroidx?\.core\.telecom\b|\bandroid\.telecom\b/g,
   swift: /\bUNUserNotificationCenter\b|\bUNMutableNotificationContent\b|\bUNNotificationServiceExtension\b|\bCX[A-Z][a-z]\w*|\bPKPushRegistry\w*|\bActivityKit\b|\bregisterForRemoteNotifications\b/g,
 };
 const LOCKED = 'the lock screen or a notification: calls come to them with M4, with the name only, never a picture or a message';
 /** The same as a dependency. */
 const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
-/** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
+/** What lets a sound or a call go on once the app is left (audio; voip, without which CallKit refuses a call): the iPhone app's target alone
+ * may have them (a call), and the players still stop. */
 const GOES_ON = {
-  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
-  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
+  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*(?:audio|voip)\s*<\/string>/g,
+  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?(?:audio|voip)\b|\[[^\]]*\b(?:audio|voip)\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?(?:audio|voip)\b)/g,
   xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b|\bsupportsPictureInPicture\s*=\s*"true"|\b(?:showWhenLocked|turnScreenOn|showOnLockScreen|showForAllUsers)\s*=\s*"true"/g,
 };
 /**
@@ -296,6 +369,12 @@ function joinable(code) {
   if (/<application\b[^>]*\btaskAffinity\s*=\s*""/.test(code)) return [];
   return [...code.matchAll(/<activity\b[^>]*>/g)].filter(([tag]) => /\bexported\s*=\s*"true"/.test(tag) && !/\btaskAffinity\s*=\s*""/.test(tag)).map((m) => m.index);
 }
+/** The one service that may hold the microphone or a call in the background: VoiceCallService (the phone voice plan, task A4). */
+const CALL_SERVICE = 'a service that keeps the microphone or a call: VoiceCallService alone, once';
+function callServices(code) {
+  const tags = [...code.matchAll(/<service\b[^>]*>/g)].filter(([tag]) => /\bforegroundServiceType\s*=\s*"[^"]*\b(?:microphone|phoneCall)\b/.test(tag));
+  return tags.filter(([tag], i) => i > 0 || !/\bandroid:name\s*=\s*"(?:\.|chat\.dilla\.app\.)VoiceCallService"/.test(tag)).map((m) => m.index);
+}
 /** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
 export function checkSettings(source, name) {
   const kind = /\.(kts|gradle|swift|toml|plist|yml|xml)$/.exec(name)?.[1];
@@ -305,8 +384,13 @@ export function checkSettings(source, name) {
     : ['toml', 'yml'].includes(kind) ? source.replace(/("[^"\n]*"|'[^'\n]*')|(?<!\S)#[^\n]*/g, (all, text) => text ?? blank(all))
       : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
   const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
-  const hijacked = kind === 'xml' ? joinable(code).map((index) => at(index, HIJACKED)) : [];
-  if (GOES_ON[kind]) return [...[...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background')), ...hijacked];
+  const hijacked = kind === 'xml' ? [...joinable(code).map((index) => at(index, HIJACKED)), ...callServices(code).map((index) => at(index, CALL_SERVICE))] : [];
+  const path = name.replaceAll('\\', '/');
+  if (GOES_ON[kind] && CALLS_IN_BACKGROUND.test(path)) return hijacked;
+  // The app that ships may keep a call going out of sight; the test host, and every other target of the project, may not.
+  const target = kind === 'yml' && APP_PROJECT.test(path) ? dillaTarget(code) : null;
+  const scanned = target ? code.slice(0, target[0]) + code.slice(target[0], target[1]).replace(/[^\n]/g, ' ') + code.slice(target[1]) : code;
+  if (GOES_ON[kind]) return [...[...scanned.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound or a call that goes on in the background')), ...hijacked];
   return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
 }
 /** Before a string that is a name for the code, not a text. */
@@ -325,7 +409,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false, ownsSecure = false, diag = false, callKit = false, telecom = false, voice = false, app = false, testCode = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -361,17 +445,70 @@ export function check(source, language, { rules = 'views', palette = false, keys
     const given = key && source.slice(key.from, key.to).trim();
     if (given && !/^(?:"[^"$]*"|[A-Z]\w*(?:\.[A-Z]\w*)*(?:::class)?)$/.test(given)) add(m.index, 'rows with a key: one that comes from what the row shows may come twice, so it goes through rows(…) of Lists.kt');
   }
-  for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
+  // Diag's own log, where a debug build alone reaches it, as fixed at build time, and with the code's name as all it says: Kotlin
+  // `if (BuildConfig.DEBUG) Log.d("dilla", code.name)` as one statement, Swift `code.rawValue` alone inside `#if DEBUG`.
+  const debugOnly = language === 'kt'
+    ? (at) => /\bif\s*\(\s*BuildConfig\.DEBUG\s*\)\s*$/.test(code.slice(0, at)) && /^Log\.d\(\s*"dilla"\s*,\s*code\.name\s*\)/.test(source.slice(at))
+    : (at) => [...code.matchAll(/#if\s+DEBUG\b[^]*?#endif/g)].some((m) => at > m.index && at < m.index + m[0].length) && /^Logger\(subsystem:\s*"chat\.dilla",\s*category:\s*"diag"\)\.debug\("\\\(code\.rawValue, privacy: \.public\)"\)/.test(source.slice(at));
+  for (const m of code.matchAll(LOGS[language])) {
+    if (diag && (debugOnly(m.index) || /^\s*import\s/.test(lines[line(m.index) - 1]))) continue;
+    add(m.index, diag ? 'a log call outside the debug build, or saying more than the code: Diag logs `code.name` under `if (BuildConfig.DEBUG)` (Kotlin), `code.rawValue` inside `#if DEBUG` (Swift)' : 'a log call: the shell logs nothing, but through Diag with a DiagCode');
+  }
+  if (diag) {
+    // Nothing a running app could turn the log on with: no state, no switch, no debuggable flag read at run time.
+    for (const m of code.matchAll(language === 'kt' ? /\b(?:var|lateinit)\b|\bFLAG_DEBUGGABLE\b|\bisDebuggable\b/g : /\bvar\b|\bstatic\s+let\b/g)) add(m.index, 'state in Diag: its log is fixed when the app is built, not switched at run time');
+    // What Diag takes: a DiagCode alone, an enum with no value of its own.
+    const params = language === 'kt' ? /\bfun\s+\w+\s*\(([^)]*)\)/g : /\bfunc\s+\w+\s*\(([^)]*)\)/g;
+    for (const m of code.matchAll(params)) {
+      const given = m[1].split(',').map((p) => p.trim()).filter(Boolean);
+      if (given.some((p) => !(language === 'kt' ? /^\w+\s*:\s*DiagCode$/ : /^(?:_\s+)?\w+\s*:\s*DiagCode$/).test(p))) add(m.index, 'Diag takes a DiagCode, never a text, a name or an id');
+    }
+    const enumStart = language === 'kt' ? /\benum\s+class\s+DiagCode\b\s*(\()?/ : /\benum\s+DiagCode\b/;
+    const e = enumStart.exec(code);
+    if (!e) add(0, 'Diag without its DiagCode enum');
+    else if (e[1] || (language === 'swift' && /\bcase\s+\w+\s*\(/.test(code.slice(e.index, closing(code, code.indexOf('{', e.index)))))) add(e.index, 'a DiagCode that holds a value: codes only');
+  }
+  // Diag has no switch, and nothing calls one.
+  for (const m of code.matchAll(/\bDiag\s*\.\s*(?!note\b)\w+\s*\(/g)) add(m.index, 'Diag has nothing but note(code): its log is fixed when the app is built');
+  // A call of Diag names a code and nothing else.
+  for (const m of code.matchAll(/\bDiag\s*\.\s*note\s*\(/g)) {
+    const to = closing(code, m.index + m[0].length - 1);
+    const given = source.slice(m.index + m[0].length, to - 1).trim();
+    if (!(language === 'kt' ? /^DiagCode\.\w+$/ : /^(?:DiagCode)?\.\w+$/).test(given)) add(m.index, 'Diag.note takes a DiagCode case, nothing else');
+  }
+  // The seams of VoiceCallService.kt that a test on a phone takes: the app gives them nothing, or a call could start without its service.
+  if (language === 'kt' && !testCode) for (const m of code.matchAll(/\b(?:beforeAddCall|startService)\s*=(?!=)/g)) add(m.index, "the call's test hook is given by tests alone");
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
-  for (const m of code.matchAll(LOCK_SCREEN[language])) add(m.index, LOCKED);
+  for (const m of code.matchAll(LOCK_SCREEN[language])) if (!(callKit && m[0].startsWith('CX')) && !(telecom && TELECOM_MAY.test(m[0]))) add(m.index, LOCKED);
+  // Read in the source, as the name is in a text; a comment says nothing (the code there is blank).
+  if (language === 'kt') for (const m of source.matchAll(ANDROID_BY_NAME)) if (code.startsWith(m[0].slice(0, 5), m.index)) add(m.index, LOCKED);
+  if (telecom) {
+    for (const m of code.matchAll(TELECOM_ONLY)) add(m.index, TELECOM_SAYS);
+    if (!/\.setVisibility\(NotificationCompat\.VISIBILITY_PRIVATE\)/.test(code) || !/\.setPublicVersion\(public\)/.test(code)) add(0, TELECOM_SAYS);
+    if ([...code.matchAll(/\bCallAttributesCompat\s*\(/g)].length !== 1) add(0, TELECOM_SAYS);
+  }
+  if (callKit) {
+    const allowed = THE_NAME.exec(code);
+    for (const m of code.matchAll(CALLKIT_ONLY)) if (!(allowed && m.index >= allowed.index && m.index < allowed.index + allowed[0].length)) add(m.index, CALLKIT_SAYS);
+    for (const m of code.matchAll(CALLKIT_MORE)) add(m.index, CALLKIT_SAYS);
+    if (!/\bincludesCallsInRecents\s*=\s*false\b/.test(code)) add(0, CALLKIT_SAYS);
+    const configurations = [...code.matchAll(/\bCXProviderConfiguration\s*\(/g)];
+    if (configurations.length === 0) add(0, CALLKIT_SAYS);
+    for (const m of configurations.slice(1)) add(m.index, CALLKIT_SAYS);
+  } else if (language === 'swift') for (const m of code.matchAll(CALLKIT_SHOWS)) add(m.index, 'what CallKit shows: only CallKitSystem.swift tells it, and only the one generic name');
+  if (app) for (const m of code.matchAll(BY_NAME)) if (!(callKit && m[0].startsWith('import'))) add(m.index, 'the app reaches CallKit from CallKitSystem.swift alone, and nothing by its name (setValue, value(forKey:), NS…FromString, perform(selector))');
+  if (voice) for (const m of code.matchAll(/\bimport\s+SwiftUI\b|:\s*(?:some\s+)?View\b/g)) add(m.index, 'the voice call draws nothing: its screens are the room\'s');
   // Two owners of one flag lift it under each other: a secret page would be left open to captures when a share is left.
   if (language === 'kt' && !ownsSecure) for (const m of code.matchAll(/\b(?:FLAG_SECURE|securePolicy|SecureFlagPolicy|setSecure|setRecentsScreenshotEnabled)\b|\b(?:(?:add|set|clear)Flags\s*\([^)]*|attributes\b[^\n]*)(?<![\w.])(?:0x0*2000|8192)(?![\w.])/gi)) add(m.index, "the window's cover by hand: FLAG_SECURE and the recents picture go through SecureWindow, its one owner");
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-/** What only the walk's tests may ask of the iPhone app: the stand-in, the fixtures, and the switches that make a phone new or invented. */
-const ASKED_BY_TESTS = /\b(?:StandInEngine|ScreenFixtures|StandIn)\b|"-(?:standIn|asNew)"/g;
+/**
+ * What only the walk's tests may ask of the iPhone app: the stand-in, the fixtures, the switches that make a phone new or invented,
+ * and the one that runs the voice factory check.
+ */
+const ASKED_BY_TESTS = /\b(?:StandInEngine|ScreenFixtures|StandIn)\b|"-(?:standIn|asNew|voiceFactoryCheck)"/g;
 /**
  * The iPhone app that ships holds nothing that a test asks for: [{ line, what }]. `project`: App/project.yml; `sources`: { name: text }
  * of App/Dilla. The test host (App/TestHost) has it, and the app's code reaches it only inside `#if TEST_HOST`.
@@ -411,7 +548,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const given = process.argv.slice(2).map((folder) => resolve(folder));
   let files = 0, wrong = 0;
   for (const folder of given.length > 0 ? given : ['clients/android', 'clients/ios'].map((each) => join(ROOT, each))) {
-    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|swift)$/) : [];
+    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|java|swift)$/) : [];
     if (paths.length === 0) {
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       process.exit(2);
@@ -423,7 +560,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.swift') ? 'swift' : 'kt', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), ownsSecure: /\/design\/(?:SecureWindow|WatchCover)\.kt$|\/src\/test\//.test(named(path)), keys: keysRows(named(path)), diag: DIAG.has(named(path)), callKit: named(path) === CALLKIT, telecom: named(path) === TELECOM, voice: named(path).startsWith('clients/ios/App/Dilla/Voice/'), testCode: /\/src\/(?:test|androidTest\w*)\//.test(named(path)), app: named(path).startsWith('clients/ios/App/') })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }
@@ -432,6 +569,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (given.length === 0) {
     const app = join(ROOT, 'clients/ios/App');
     const sources = Object.fromEntries(sourcesOf(join(app, 'Dilla'), /\.swift$/).map((path) => [relative(ROOT, path), readFileSync(path, 'utf8')]));
+    const callKit = join(ROOT, CALLKIT);
+    if (!existsSync(callKit) || !isPinnedCallKit(readFileSync(callKit, 'utf8'))) {
+      wrong += 1;
+      console.error(`${CALLKIT}:1: not the reviewed text: a change of it updates CALLKIT_PIN in scripts/check-phone-sources.mjs in the same commit`);
+    }
+    const telecom = join(ROOT, TELECOM);
+    if (!existsSync(telecom) || !isPinnedTelecom(readFileSync(telecom, 'utf8'))) {
+      wrong += 1;
+      console.error(`${TELECOM}:1: not the reviewed text: a change of it updates TELECOM_PIN in scripts/check-phone-sources.mjs in the same commit`);
+    }
     for (const { name, line, what } of checkShipping(readFileSync(join(app, 'project.yml'), 'utf8'), sources)) {
       wrong += 1;
       console.error(`${name}:${line}: ${what}`);

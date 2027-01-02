@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source=scripts/lib/sha256.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/sha256.sh"
 
 # Only these reviewed release assets may supply executable CI tools. The hashes
 # are the SHA-256 digests of the archives, not of publisher-supplied hash files.
@@ -72,7 +74,7 @@ if [[ $# -eq 3 ]]; then
 else
   curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 "$url" -o "$archive"
 fi
-printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --status || {
+sha256_check "$sha256" "$archive" || {
   echo "SHA-256 mismatch for $tool $version" >&2
   exit 1
 }

@@ -9,12 +9,25 @@ public struct DockState: Equatable, Sendable {
   public var mic: Mic
   public var deafened: Bool
   public var output: OutputKind
+  /// A moderator deafened the person: only a moderator can undo it.
+  public var deafenedByModerator: Bool
 
-  public init(mic: Mic = .on, deafened: Bool = false, output: OutputKind = .speaker) {
+  public init(mic: Mic = .on, deafened: Bool = false, output: OutputKind = .speaker, deafenedByModerator: Bool = false) {
     self.mic = mic
     self.deafened = deafened
     self.output = output
+    self.deafenedByModerator = deafenedByModerator
   }
+
+  /// What the Microphone button asks: mute (`true`) or unmute, or nil where it is not the person's to open (no microphone, a
+  /// moderator's mute or deafen). Unmuting undeafens too, so a deafened person's asks to unmute (clients/phone-core/cases/voice.json).
+  public var micPress: Bool? {
+    guard !deafenedByModerator, mic == .on || mic == .muted else { return nil }
+    return !(mic == .muted || deafened)
+  }
+
+  /// What the Headset button asks: deafen (`true`) or undeafen, or nil under a moderator's deafen.
+  public var headsetPress: Bool? { deafenedByModerator ? nil : !deafened }
 }
 
 /// Where the sound can come out.
@@ -23,6 +36,8 @@ public struct Output: Equatable, Identifiable, Sendable {
     case speaker, earpiece
     case bluetooth(name: String)
     case wired
+    /// USB, CarPlay, AirPlay and the like, by the name the system gives: no word of ours says what it is.
+    case other(name: String)
   }
 
   public let id: String

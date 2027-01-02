@@ -64,7 +64,7 @@ private class FlowOf(private val flow: GeneratedFlow) : SignInFlow {
     }
 }
 
-private class ClientOf(private val client: GeneratedClient) : PhoneClient {
+private class ClientOf(private val client: GeneratedClient) : PhoneClient, VoiceCalls {
     override fun nextChange(waitMs: Long) = refusing { client.nextChange(waitMs.toULong()) }?.toLong()
     override fun status() = refusing { client.status() }.mine()
     override fun home() = refusing { client.home() }.mine()
@@ -80,7 +80,71 @@ private class ClientOf(private val client: GeneratedClient) : PhoneClient {
     override fun react(conversationId: String, messageId: String, emoji: String, on: Boolean) = refusing { client.react(conversationId, messageId, emoji, on) }
     override fun reconnect() = refusing { client.reconnect() }
     override fun stop() = refusing { client.stop() }
+    override fun voiceJoin(channelId: String, micAllowed: Boolean) = refusing { client.voiceJoin(channelId, micAllowed) }
+    override fun voiceLeave() = refusing { client.voiceLeave() }
+    override fun voiceMute(on: Boolean) = refusing { client.voiceMute(on) }
+    override fun voiceDeafen(on: Boolean) = refusing { client.voiceDeafen(on) }
+    override fun voiceInterrupted(on: Boolean) = refusing { client.voiceInterrupted(on) }
+    override fun voiceRouteChanged() = refusing { client.voiceRouteChanged() }
+    override fun callView() = refusing { client.voiceRoom() }?.let { room ->
+        val mic = systemMic(DockView(room.dock.mic.mine(), room.dock.deafened, room.dock.deafenedByModerator))
+        CallView(room.phase.mine(), room.connected, mic, ended = room.end != null, paused = room.paused)
+    }
+    override fun voicePreview(channelId: String) = refusing { client.voicePreview(channelId) }.mine()
+    override fun voiceRoom() = refusing { client.voiceRoom() }?.mine()
+    override fun voicePersonVolume(personId: String, percent: Int) = refusing { client.voicePersonVolume(personId, percent.toUInt()) }
+    override fun voiceMuteForMe(personId: String, on: Boolean) = refusing { client.voiceMuteForMe(personId, on) }
 }
+
+private fun chat.dilla.engine.VoicePersonView.mine() = VoicePersonView(person.mine(), isYou, speaking, muted, deafened, mutedByModerator, idle)
+
+private fun chat.dilla.engine.VoiceRowView.mine() = VoiceRowView(channelId, serverId, name, people.map { it.mine() }, count.toInt(), isAfk)
+
+private fun chat.dilla.engine.TrustStop.mine(): VoiceStop = when (this) {
+    is chat.dilla.engine.TrustStop.PersonChanged -> VoiceStop.PersonChanged(name)
+    chat.dilla.engine.TrustStop.UnknownDevice -> VoiceStop.UnknownDevice
+    chat.dilla.engine.TrustStop.OtherIdentity -> VoiceStop.OtherIdentity
+    chat.dilla.engine.TrustStop.NothingToCompare -> VoiceStop.NothingToCompare
+    chat.dilla.engine.TrustStop.LeafFailed -> VoiceStop.LeafFailed
+}
+
+internal fun chat.dilla.engine.VoicePreviewView.mine() = VoicePreviewView(
+    channelId, room, server, people?.map { it.mine() },
+    when (val now = door) {
+        is chat.dilla.engine.Door.Open -> VoiceDoor.Open(now.leaves, now.failed)
+        chat.dilla.engine.Door.Joining -> VoiceDoor.Joining
+        is chat.dilla.engine.Door.Full -> VoiceDoor.Full(now.here.toInt(), now.max.toInt())
+        is chat.dilla.engine.Door.HeldBack -> VoiceDoor.HeldBack(now.stop.mine())
+        is chat.dilla.engine.Door.NetworkBlocks -> VoiceDoor.NetworkBlocks(now.instance)
+        chat.dilla.engine.Door.Gone -> VoiceDoor.Gone
+    },
+)
+
+internal fun chat.dilla.engine.RoomView.mine() = RoomView(
+    channelId, room, server, phase.mine(), connected, people.map { it.mine() }, ping?.toInt(), DockView(dock.mic.mine(), dock.deafened, dock.deafenedByModerator),
+    when (val now = banner) {
+        null -> null
+        is chat.dilla.engine.RoomBanner.Weak -> VoiceBanner.Weak(now.ping.toInt())
+        chat.dilla.engine.RoomBanner.Rejoining -> VoiceBanner.Rejoining
+        is chat.dilla.engine.RoomBanner.Moved -> VoiceBanner.Moved(now.back)
+        chat.dilla.engine.RoomBanner.MutedByModerator -> VoiceBanner.MutedByModerator
+        chat.dilla.engine.RoomBanner.NoMicrophone -> VoiceBanner.NoMicrophone
+        chat.dilla.engine.RoomBanner.MicrophoneBlocked -> VoiceBanner.MicrophoneBlocked
+        is chat.dilla.engine.RoomBanner.PausedSafetyNumber -> VoiceBanner.PausedSafetyNumber(now.name)
+        chat.dilla.engine.RoomBanner.PausedUncheckedDevice -> VoiceBanner.PausedUncheckedDevice
+        chat.dilla.engine.RoomBanner.OnHoldForPhoneCall -> VoiceBanner.OnHoldForPhoneCall
+    },
+    when (val now = end) {
+        null -> null
+        chat.dilla.engine.RoomEnd.Lost -> VoiceEnd.Lost
+        chat.dilla.engine.RoomEnd.Over -> VoiceEnd.Over
+        chat.dilla.engine.RoomEnd.Closed -> VoiceEnd.Closed
+        is chat.dilla.engine.RoomEnd.TakenOver -> VoiceEnd.TakenOver(now.device)
+        chat.dilla.engine.RoomEnd.Disconnected -> VoiceEnd.Disconnected
+        chat.dilla.engine.RoomEnd.Removed -> VoiceEnd.Removed
+    },
+    paused,
+)
 
 internal fun chat.dilla.engine.StatusView.mine() = StatusView(
     when (phase) {
@@ -125,7 +189,7 @@ internal fun chat.dilla.engine.HomeView.mine() = HomeView(loaded, servers.map { 
         }
         ChannelView(channel.id, channel.name, kind, channel.parentId, channel.position.toInt(), channel.isPrivate, channel.badge.mine())
     })
-}, dmBadge.mine())
+}, dmBadge.mine(), voiceRows.map { it.mine() })
 
 internal fun chat.dilla.engine.DmsView.mine() = DmsView(loaded, rows.map { row ->
     val last = row.last?.let { line ->
@@ -232,3 +296,17 @@ private fun chat.dilla.engine.MessageView.mine() = MessageView(
     },
     removalUnchecked, blocked, sharedBelow?.mine(),
 )
+
+private fun chat.dilla.engine.CallPhaseView.mine() = when (this) {
+    chat.dilla.engine.CallPhaseView.JOINING -> CallPhase.Joining
+    chat.dilla.engine.CallPhaseView.LIVE -> CallPhase.Live
+    chat.dilla.engine.CallPhaseView.REJOINING -> CallPhase.Rejoining
+    chat.dilla.engine.CallPhaseView.ENDED -> CallPhase.Ended
+}
+
+private fun chat.dilla.engine.MicView.mine() = when (this) {
+    chat.dilla.engine.MicView.ON -> MicView.On
+    chat.dilla.engine.MicView.MUTED -> MicView.Muted
+    chat.dilla.engine.MicView.OFF -> MicView.Off
+    chat.dilla.engine.MicView.MUTED_BY_MODERATOR -> MicView.MutedByModerator
+}

@@ -1090,6 +1090,7 @@ async fn shown_until_stopped<F: Future>(
     publishing.await
 }
 
+#[cfg(feature = "app-audio")]
 /// The application sound being published (the screen-audio slot).
 struct LocalAppAudio {
     track: LocalTrack,
@@ -1578,8 +1579,11 @@ pub struct Call {
     local_speaking: watch::Sender<bool>,
     shares: Shares,
     taken: Taken,
+    #[cfg(feature = "app-audio")]
     app_audio: Arc<Mutex<Option<LocalAppAudio>>>,
+    #[cfg(feature = "app-audio")]
     app_audio_ended: mpsc::UnboundedSender<()>,
+    #[cfg(feature = "app-audio")]
     app_audio_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     shares_ended: mpsc::UnboundedSender<ShareKind>,
     shares_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<ShareKind>>>,
@@ -1801,6 +1805,7 @@ impl Call {
         });
         let (videos_tx, videos) = watch::channel(RemoteVideos::new());
         let (shares_ended, shares_ended_rx) = mpsc::unbounded_channel();
+        #[cfg(feature = "app-audio")]
         let (app_audio_ended, app_audio_ended_rx) = mpsc::unbounded_channel();
         let tails: Tails = Arc::default();
         let screen_sound: ScreenSound = Arc::default();
@@ -1848,8 +1853,11 @@ impl Call {
             local_speaking: watch::Sender::new(false),
             shares: Shares::default(),
             taken,
+            #[cfg(feature = "app-audio")]
             app_audio: Arc::default(),
+            #[cfg(feature = "app-audio")]
             app_audio_ended,
+            #[cfg(feature = "app-audio")]
             app_audio_ended_rx: Mutex::new(Some(app_audio_ended_rx)),
             shares_ended,
             shares_ended_rx: Mutex::new(Some(shares_ended_rx)),
@@ -2691,6 +2699,7 @@ impl Call {
         }
     }
 
+    #[cfg(feature = "app-audio")]
     /// Publishes the sound of the application `source` as this device's screen-share audio (parity plan Package 3): a
     /// 48 kHz stereo Opus track whose sender transformer is bound to the screen-audio slot before its first frame. Fail
     /// closed: a sender that cannot be bound is unpublished and nothing is captured; a capture that does not start
@@ -2805,6 +2814,7 @@ impl Call {
         Ok(label)
     }
 
+    #[cfg(feature = "app-audio")]
     /// Stops the application sound (nothing when there is none): the capture first, then the track.
     pub async fn unpublish_app_audio(&self) {
         let current = self
@@ -2820,6 +2830,7 @@ impl Call {
         }
     }
 
+    #[cfg(feature = "app-audio")]
     /// Whether an application's sound is published now.
     pub fn app_audio_live(&self) -> bool {
         self.app_audio
@@ -2828,6 +2839,7 @@ impl Call {
             .is_some()
     }
 
+    #[cfg(feature = "app-audio")]
     /// Told once each time the application sound ends on its own (the application quit or closed its stream, the audio
     /// server ended the capture), not when its [`StopTicket`] was stopped. Taken once.
     pub fn app_audio_ended(&self) -> Option<mpsc::UnboundedReceiver<()>> {
@@ -2851,6 +2863,7 @@ impl Call {
             share.self_view.stop();
             let_go(&share.source);
         }
+        #[cfg(feature = "app-audio")]
         if let Some(a) = self
             .app_audio
             .lock()
@@ -3488,6 +3501,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
     }
 }
 
+#[cfg(feature = "app-audio")]
 /// The application sound's feeder: each 10 ms stereo frame to the encoder. When the capture ends (its frames stop: the
 /// application went away) or `ticket` is stopped, the capture is let go, the track is unpublished, the call's slot freed
 /// (unless a newer one replaced it) and an end told ([`report_end`]).
@@ -3522,6 +3536,7 @@ async fn feed_app_audio(
     }
 }
 
+#[cfg(feature = "app-audio")]
 /// Hands `hand` each of the application's frames (it answers false when the encoder takes no more) until they end or
 /// `ticket` is stopped. After the stop's press nothing is handed over, and `clear` drops what the encoder's source still
 /// holds.

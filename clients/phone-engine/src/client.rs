@@ -19,11 +19,11 @@ use crate::{CALL_LIMIT, EngineError, Keys, client_code, id, refused};
 #[derive(uniffi::Object)]
 pub struct PhoneClient {
     client: Mutex<Option<Client>>,
-    changes: Changes,
+    pub(crate) changes: Changes,
     open: Mutex<Option<ChannelId>>,
     /// What the engine knows of the pages beyond the client's state: their last `open` and `load_earlier`.
     pages: Mutex<HashMap<ChannelId, Page>>,
-    waits: tokio::runtime::Runtime,
+    pub(crate) waits: tokio::runtime::Runtime,
     /// The instance's owner, where this client is the entry of `token` (with the instance's hold) until it is settled.
     slot: Arc<Slot>,
     instance: InstanceId,
@@ -38,6 +38,9 @@ pub struct PhoneClient {
     probe: StoreProbe,
     /// The last status, once the device was removed and its store erased (or the erase failed, with its code).
     ended: Mutex<Option<StatusView>>,
+    /// The phone's call (SURFACE.md, "Voice, v1"): owned here, ended first in [`PhoneClient::wind_up`].
+    #[cfg(feature = "voice")]
+    pub(crate) voice: crate::voice::VoiceSlot,
 }
 
 fn channel(text: &str) -> Result<ChannelId, EngineError> {
@@ -151,6 +154,9 @@ impl PhoneClient {
             )
         };
         client.dms().start();
+        // The voice list follows the instance from the start: Home's voice rows and the previews read it.
+        #[cfg(feature = "voice")]
+        client.voice().start();
         let probe = client.store_probe();
         let changes = Changes::new(client.state());
         Ok(Arc::new(Self {
@@ -167,6 +173,8 @@ impl PhoneClient {
             nonce,
             probe,
             ended: Mutex::new(None),
+            #[cfg(feature = "voice")]
+            voice: crate::voice::VoiceSlot::default(),
         }))
     }
 
@@ -182,14 +190,14 @@ impl PhoneClient {
         lock(&self.client).is_some()
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Client) -> T) -> Result<T, EngineError> {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Client) -> T) -> Result<T, EngineError> {
         let client = lock(&self.client);
         let client = client.as_ref().ok_or_else(|| refused("E_STOPPED"))?;
         Ok(f(client))
     }
 
     /// The answer of a client call within the engine's limit.
-    fn answered<T>(
+    pub(crate) fn answered<T>(
         &self,
         answer: oneshot::Receiver<Result<T, ClientError>>,
     ) -> Result<T, EngineError> {
@@ -203,7 +211,7 @@ impl PhoneClient {
         }
     }
 
-    fn state(&self) -> Arc<AppState> {
+    pub(crate) fn state(&self) -> Arc<AppState> {
         self.changes.latest()
     }
 
@@ -218,6 +226,14 @@ impl PhoneClient {
     /// once the store has closed. When the entry went without an erase and the device was removed, this client erases its
     /// own enrolment ([`Slot::erase_owned`]). Answers whether the instance is erased by now (or nothing is owed).
     fn wind_up(&self) -> Result<bool, EngineError> {
+        // The call first (SURFACE.md, "The call is PhoneClient's"): no new join, the call left, its media and keys gone,
+        // before the client stops or a removed device's store is erased.
+        #[cfg(feature = "voice")]
+        self.end_voice();
+        #[cfg(all(feature = "voice", feature = "testing"))]
+        if let Some(hook) = crate::engine::lock(&self.voice.after_end_voice).take() {
+            hook();
+        }
         self.note_revoked();
         let client = lock(&self.client).take();
         if let Some(client) = client {

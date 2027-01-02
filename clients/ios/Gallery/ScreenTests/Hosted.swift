@@ -105,6 +105,16 @@ import UIKit
     return false
   }
 
+  /// The two-finger double tap of someone who hears the screen, from the element the reader is at, as the system asks for it.
+  func magicTap(from stop: Stop) -> Bool {
+    var node: NSObject? = stop.element
+    while let asked = node {
+      if asked.accessibilityPerformMagicTap() { return true }
+      node = asked.value(forKey: "accessibilityContainer") as? NSObject ?? (asked as? UIView)?.superview
+    }
+    return false
+  }
+
   /// As a reader presses what it is at.
   func press(_ label: String) async throws {
     _ = try stop(label).element.accessibilityActivate()

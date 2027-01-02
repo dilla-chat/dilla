@@ -92,11 +92,17 @@ public enum Translate {
     guard let server = view.servers.first else {
       return HomeState(server: nil, connection: connection(status), rows: .noServer(instance: host(instance), handle: status.username), tabs: marks)
     }
-    let rows = server.channels.filter { $0.kind == .text }.sorted { $0.position < $1.position }.map { channel in
-      HomeRow.channel(ChannelRow(id: RemoteId(host(instance), channel.id), name: channel.name, mark: mark(channel.badge), isPrivate: channel.isPrivate))
+    // A voice channel with its people where the engine has them, else with nobody.
+    let voice = Dictionary(view.voiceRows.filter { $0.serverId == server.id }.map { ($0.channelId, $0) }, uniquingKeysWith: { first, _ in first })
+    let rows = server.channels.filter { $0.kind == .text || $0.kind == .voice }.sorted { $0.position < $1.position }.map { channel in
+      if channel.kind == .voice {
+        return HomeRow.voice(voice[channel.id].map { voiceRow($0, on: instance) } ?? VoiceRow(id: RemoteId(host(instance), channel.id), name: channel.name))
+      }
+      return HomeRow.channel(ChannelRow(id: RemoteId(host(instance), channel.id), name: channel.name, mark: mark(channel.badge), isPrivate: channel.isPrivate))
     }
+    let inVoice = voice.values.reduce(0) { $0 + Int($1.count) }
     return HomeState(
-      server: ServerHead(id: RemoteId(host(instance), server.id), name: server.name, online: 0, inVoice: 0), connection: connection(status), rows: .ready(rows), tabs: marks)
+      server: ServerHead(id: RemoteId(host(instance), server.id), name: server.name, online: 0, inVoice: inVoice), connection: connection(status), rows: .ready(rows), tabs: marks)
   }
 
   public static func dms(_ view: DmsView, status: StatusView, instance: String, days: Days) -> DmsState {

@@ -45,7 +45,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 env:
   TIER: ${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}
-  GPUI_CRATES: -p dilla-client -p dilla-emoji -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
+  GPUI_CRATES: -p dilla-client -p dilla-emoji -p dilla-media -p dilla-call-session -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
   # The test binaries of five crates (libwebrtc, GPUI, wasmtime), each linked whole, with debug info filled the Linux and
   # macOS runners' disks ("No space left on device" in cargo test, errno 28 in ld). A panic still names its location.
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -240,6 +240,19 @@ jobs:
       # Log privacy: no log line prints raw error text, a size, or a device/window name (a code or a kind instead).
       - run: node --test scripts/check-log-privacy.test.mjs
       - run: npm run check:log-privacy
+      # One call driver (phone voice plan, section 2): apply_epoch, feed_epochs and follow_mute are defined once (dilla-call-session),
+      # and no code that ships outside dilla-client joins a call or reads a media epoch past the voice feature.
+      # Linux only: the check reads source text, the same on every OS.
+      - if: runner.os == 'Linux'
+        run: node --test scripts/check-one-call-driver.test.mjs
+      - if: runner.os == 'Linux'
+        run: npm run check:one-call-driver
+      # The phones' workspace patches what the root patches and resolves the same LiveKit and libwebrtc: a change of the
+      # root's patches or lock fails here, where a desktop change runs.
+      - if: runner.os == 'Linux'
+        run: node --test scripts/check-phone-engine-patches.test.mjs
+      - if: runner.os == 'Linux'
+        run: npm run check:phone-engine-patches
       - name: sccache
         if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -270,6 +283,15 @@ jobs:
         shell: bash
       - run: cargo clippy $GPUI_CRATES --all-targets --locked --keep-going -- -D warnings  # every crate's lints in one run
         shell: bash
+      # The call driver as the phones build it (phone voice plan, S2): without its share and sounds features, which the
+      # desktop's build above turns on.
+      - name: The call driver without share and sounds (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo clippy -p dilla-call-session --lib --locked -- -D warnings
+      # The phones' gates build it with the test hooks and the recording sink but still without share and sounds.
+      - name: The call driver with the test hooks, without share and sounds (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: cargo check -p dilla-call-session --lib --features test-hooks,testing --locked
       # The window test runs on GPUI's test platform, so it needs no display. It runs after a lint failure too (the job stays
       # red): one unused import on Windows hid that OS's test results for a whole round (run 51792333069).
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -628,6 +650,8 @@ jobs:
           cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session
           # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.
           cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session
+          # The one call driver as the phones run it (phone voice plan, S2): audio only, no push to talk, a platform hold.
+          ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf" cargo test -p dilla-call-session --test phone_call --locked -- --ignored
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
