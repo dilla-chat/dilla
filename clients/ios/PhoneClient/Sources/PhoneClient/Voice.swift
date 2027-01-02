@@ -331,7 +331,7 @@ extension CallKitController: PhoneCall {}
 
   /// Join: a refused microphone joins listen-only. In a call already, the engine moves to the other channel (it leaves the first
   /// itself) and the system's call stays the same. The room pressed last wins: one pressed before the join is sent takes its
-  /// place, one pressed while it is under way moves the engine there after it.
+  /// place, one pressed while it is under way moves the engine there after it, and of several only the last.
   public func join(channelId: String) async {
     if let current = call {
       guard !current.ending, current.channelId != channelId else { return }
@@ -360,7 +360,9 @@ extension CallKitController: PhoneCall {}
           guard !done else { return }
           self.note(.joinFailed)
           self.end(report: true)
-        }, while: live)
+        },
+        // A later room pressed meanwhile takes this one's place: only the last pressed is joined.
+        while: { [weak self] in live() && self?.call?.channelId == channelId })
       return
     }
     guard pressed == nil else {

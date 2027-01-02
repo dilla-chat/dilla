@@ -189,6 +189,23 @@ import Testing
     #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(channel, micAllowed: true), .join(other, micAllowed: true)])
   }
 
+  /// Of rooms pressed while the join is under way only the last is joined: a move waiting behind it is left out once a later room
+  /// was pressed (clients/phone-core/cases/voice.json, sequence).
+  @Test func ofRoomsPressedDuringTheJoinOnlyTheLastIsJoined() async throws {
+    let w = World()
+    let (second, third) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    w.voice.holdsJoin(of: channel)
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    while !w.voice.said.contains(.join(channel, micAllowed: true)) { await Task.yield() }
+    await w.calls.join(channelId: second)
+    await w.calls.join(channelId: third)
+    w.voice.releaseJoin()
+    await w.settled()
+    #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(channel, micAllowed: true), .join(third, micAllowed: true)])
+    #expect(w.calls.isLive)
+  }
+
   /// A move asked for during the join never outlives the call: a leave before it runs takes it away, so the engine is never left in
   /// a room without the system's call (the re-review's C1).
   @Test func aLeaveDuringTheJoinTakesTheMoveAway() async throws {
