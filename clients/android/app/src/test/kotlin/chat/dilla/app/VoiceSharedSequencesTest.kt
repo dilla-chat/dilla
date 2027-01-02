@@ -62,6 +62,8 @@ class VoiceSharedSequencesTest {
                     val before = call.sent.size
                     if (step["press"] == "microphone") desk.microphone(call, dock!!) else desk.headset(call, dock!!)
                     assertEquals(where, listOfNotNull(step["sends"]), call.sent.drop(before))
+                    val shows = step["shows"] as Map<*, *>
+                    assertEquals(where, MicView.valueOf(shows["mic"] as String) to shows["deafened"], MicView.valueOf(desk.last!!.dock.mic.name) to desk.last!!.dock.deafened)
                 }
             }
         }
