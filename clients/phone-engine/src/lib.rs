@@ -144,6 +144,17 @@ pub(crate) fn client_code(code: &str) -> String {
 #[unsafe(no_mangle)]
 pub extern "C" fn dilla_testing_build_phone_engine() {}
 
+/// The same in an iPhone app, which links with dead-stripping and exports nothing, so the marker above is gone from it: a string in
+/// a section Apple's linker keeps whatever refers to it (`no_dead_strip`). clients/ios/scripts/check-release.sh refuses an app
+/// that holds it (R1's M3).
+#[cfg(feature = "testing")]
+#[used]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__dilla_testing,regular,no_dead_strip")
+)]
+static TESTING_BUILD_KEPT: [u8; 40] = *b"DILLA_TESTING_BUILD phone-engine testing";
+
 #[cfg(test)]
 mod tests {
     use super::client_code;
