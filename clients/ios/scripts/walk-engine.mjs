@@ -16,7 +16,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const [hostBinary, simulator, derived, mode] = process.argv.slice(2);
@@ -30,22 +30,31 @@ if (!existsSync(peer)) {
   console.error(`walk-engine: no call-peer at ${peer}: build it with the walk host (cargo build --features voice --example walk-host --example call-peer)`);
   process.exit(2);
 }
+// Interrupted, the walk still ends through 'exit': the host stopped, the walk's file removed, the project given back its engine.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
+
 // The lounge walk's engine: a test build, with the silent audio host (clients/phone-engine/src/silent_audio.rs).
 const regenerate = (out) => spawnSync('sh', ['scripts/generate.sh'], { stdio: 'inherit', env: { ...process.env, PHONE_ENGINE_OUT: out } }).status === 0;
+// By what nm lists: it exits non-zero on members of the archive with no symbols of their own.
+const silentLib = (out) => join(out, 'slices', 'aarch64-apple-ios-sim', 'libphone_engine.a');
+const hasSilentHost = (out) => spawnSync('nm', ['-g', silentLib(out)], { encoding: 'utf8', maxBuffer: 1 << 30 }).stdout?.includes('dilla_testing_build_silent_audio') ?? false;
 if (voice) {
-  const lib = join(process.env.PHONE_ENGINE_OUT ?? '', 'slices', 'aarch64-apple-ios-sim', 'libphone_engine.a');
-  // By what nm lists: it exits non-zero on members of the archive with no symbols of their own.
-  const nm = spawnSync('nm', ['-g', lib], { encoding: 'utf8', maxBuffer: 1 << 30 });
-  if (!nm.stdout?.includes('dilla_testing_build_silent_audio')) {
-    console.error(`walk-engine: the voice walk needs PHONE_ENGINE_OUT to be a test build with the silent audio host; ${lib} is not one`);
+  const testing = process.env.PHONE_ENGINE_OUT ?? '', shipped = process.env.PHONE_ENGINE_SHIPPED_OUT ?? '';
+  if (!hasSilentHost(testing)) {
+    console.error(`walk-engine: the voice walk needs PHONE_ENGINE_OUT to be a test build with the silent audio host; ${silentLib(testing)} is not one`);
     process.exit(2);
   }
-  if (!process.env.PHONE_ENGINE_SHIPPED_OUT) {
-    console.error('walk-engine: the voice walk needs PHONE_ENGINE_SHIPPED_OUT, the engine to generate the project for again afterwards');
+  if (!shipped || resolve(shipped) === resolve(testing) || hasSilentHost(shipped)) {
+    console.error('walk-engine: the voice walk needs PHONE_ENGINE_SHIPPED_OUT, a shipping engine other than PHONE_ENGINE_OUT, to generate the project for again afterwards');
     process.exit(2);
   }
-  if (!regenerate(process.env.PHONE_ENGINE_OUT)) process.exit(2);
-  process.on('exit', () => regenerate(process.env.PHONE_ENGINE_SHIPPED_OUT));
+  // Registered first, so it runs on every way out once the project may be on the test engine.
+  process.on('exit', () => {
+    if (regenerate(shipped)) return;
+    console.error(`walk-engine: the project could not be generated for ${shipped} again: it may still be on the test engine; run scripts/generate.sh with PHONE_ENGINE_OUT=${shipped}`);
+    process.exitCode = 3;
+  });
+  if (!regenerate(testing)) process.exit(2);
 }
 
 const host = spawn(hostBinary, [], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -76,6 +85,8 @@ const project = ['-project', 'App/Dilla.xcodeproj', '-scheme', 'Dilla', '-destin
 const only = `-only-testing:WalkUITests/WalkUITests/${voice ? 'testOnTheEngineALoungeCallIsJoinedMutedAndLeft' : 'testOnTheEngineAPhoneIsAddedToAnAccountOnATestHost'}`;
 const folder = mkdtempSync(join(tmpdir(), 'dilla-walk-'));
 const file = join(folder, 'walk.json');
+// On every way out, process.exit included (which runs no finally): the walk's file holds what a person types.
+process.on('exit', () => rmSync(folder, { recursive: true, force: true }));
 let code = 1;
 try {
   if ((code = await run([...project, 'build-for-testing'])) !== 0) process.exit(code);
@@ -105,7 +116,6 @@ try {
   code = await run([...project, 'test-without-building', only], { ...process.env, TEST_RUNNER_WALK_SECRETS: file });
   clearInterval(answering);
 } finally {
-  rmSync(folder, { recursive: true, force: true });
   stopHost();
 }
 process.exit(code);
