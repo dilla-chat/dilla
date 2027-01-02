@@ -620,7 +620,7 @@ class ComponentTest : OnStage() {
         val said = said()
         // The word says what a tap does, the state how things are.
         assertEquals(listOf("Mute, microphone on", "Unmute, muted", "Mic off", "Muted by a moderator"), said.filter { it.startsWith("Mute") || it.startsWith("Unmute") || it == "Mic off" }.distinct())
-        assertEquals(listOf("Deafen", "Undeafen, deafened"), said.filter { "eafen" in it }.distinct())
+        assertEquals(listOf("Deafen, Off", "Undeafen, deafened"), said.filter { "eafen" in it }.distinct())
         assertEquals(listOf("Switch, On", "Switch, Off"), said.filter { it.startsWith("Switch") })
         // What nobody knows has no word, and is not said to be offline.
         assertEquals(listOf("online", "idle", "do not disturb", "offline").map { "Mira · $it · @mira" } + "Mira · @mira", said.filter { it.startsWith("Mira") })

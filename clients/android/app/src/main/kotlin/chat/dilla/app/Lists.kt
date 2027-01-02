@@ -116,10 +116,10 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
         calling?.let { calling -> scope.launch { calling.call.changes.collect { read() } } }
     }
 
-    override fun fetch(status: StatusView) = HomeSeen(hostOf(session.host), status, session.client().home(), calling?.let { session.voices().voiceRoom() })
+    override fun fetch(status: StatusView) = HomeSeen(hostOf(session.host), status, session.client().home(), calling?.read(session.voices()))
     override fun publish(seen: HomeSeen) {
         last = seen
-        room = calling?.seen(seen.room)
+        room = seen.room?.let { calling?.seen(it) }
         show()
     }
 
@@ -164,7 +164,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
 }
 
 /** What Home reads. */
-data class HomeSeen(val host: Host, val status: StatusView, val home: HomeView, val room: RoomView? = null)
+data class HomeSeen(val host: Host, val status: StatusView, val home: HomeView, val room: RoomSeen? = null)
 
 internal fun connectionOf(connection: Connection): ConnectionLine? = when (connection) {
     Connection.Offline -> ConnectionLine.Offline
@@ -209,7 +209,7 @@ class DmsModel(
     session: Session, private val texts: Texts, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher, private val clock: () -> Long = System::currentTimeMillis,
     private val calling: Calling? = null,
 ) :
-    Watching<DmsState, DmsAction, Pair<DmsState, RoomView?>>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
+    Watching<DmsState, DmsAction, Pair<DmsState, RoomSeen?>>(DmsState(Loadable.Loading, online = 0, connection = null, callBar = null, noMarks), session, nav, scope, io) {
     init {
         watch()
         calling?.let { calling -> scope.launch { calling.call.changes.collect { read() } } }
@@ -217,8 +217,8 @@ class DmsModel(
         scope.launch { while (true) { delay(untilTomorrow(clock())); read() } }
     }
     override fun fetch(status: StatusView) =
-        dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts) to calling?.let { session.voices().voiceRoom() }
-    override fun publish(seen: Pair<DmsState, RoomView?>) { now.value = seen.first.copy(callBar = calling?.seen(seen.second)?.let(::callBarOf)) }
+        dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts) to calling?.read(session.voices())
+    override fun publish(seen: Pair<DmsState, RoomSeen?>) { now.value = seen.first.copy(callBar = seen.second?.let { calling?.seen(it) }?.let(::callBarOf)) }
     override fun send(action: DmsAction) {
         when (action) {
             is DmsAction.Open -> nav.go(Page.Conversation(action.id.id))
@@ -273,7 +273,7 @@ class ConversationModel(
     /** Where a copied text goes: the phone's clipboard, marked sensitive (copyToClipboard). */
     private val clipboard: (String) -> Unit = {},
     private val calling: Calling? = null,
-) : Watching<ConversationState, ConversationAction, Triple<Host, ConversationView?, RoomView?>>(
+) : Watching<ConversationState, ConversationAction, Triple<Host, ConversationView?, RoomSeen?>>(
     ConversationState(RemoteId(nowhere, id), Place.Channel("", "", null), Content.Loading(slow = false), FieldState.Open("", FieldPlace.Channel(""))), session, nav, scope, io,
 ) {
     private var returned = emptyList<Returned>()
@@ -295,10 +295,10 @@ class ConversationModel(
 
     private var bar: CallBar? = null
     override fun fetch(status: StatusView) =
-        Triple(hostOf(session.host), session.client().conversation(id, texts.utcOffsetMinutes), calling?.let { session.voices().voiceRoom() })
-    override fun publish(seen: Triple<Host, ConversationView?, RoomView?>) {
+        Triple(hostOf(session.host), session.client().conversation(id, texts.utcOffsetMinutes), calling?.read(session.voices()))
+    override fun publish(seen: Triple<Host, ConversationView?, RoomSeen?>) {
         last = seen.first to seen.second
-        bar = calling?.seen(seen.third)?.let(::callBarOf)
+        bar = seen.third?.let { calling?.seen(it) }?.let(::callBarOf)
         show()
     }
     /** Since when the page has been joining with nothing to show: after Motion.slowConnectionAfter it says it takes longer. */

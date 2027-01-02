@@ -85,7 +85,9 @@ class RoutesTest {
 
     @Test fun aRouteOfAKindTheAppHasNoWordForIsOfferedByItsNameAlone() {
         assertEquals(listOf(null, "Cast"), routesOf(listOf(speaker, streaming), streaming, BluetoothPermission.Allowed).outputs.map { it.name })
-        assertEquals(listOf(OutputKind.Speaker), routesOf(listOf(speaker, streaming.copy(name = "")), null, BluetoothPermission.Allowed).outputs.map { it.kind })
+        // Without a name it is listed all the same (the sheet has a word for it): the one in use is never missing.
+        val unnamed = streaming.copy(name = "")
+        assertEquals(listOf(false to OutputKind.Speaker, true to OutputKind.Other), routesOf(listOf(speaker, unnamed), unnamed, BluetoothPermission.Allowed).outputs.map { it.inUse to it.kind })
     }
 
     @Test fun aQuestionNobodyAnsweredIsNoRefusal() = runBlocking {

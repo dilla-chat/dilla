@@ -10,6 +10,7 @@ import chat.dilla.model.Mic
 import chat.dilla.model.OutputKind
 import chat.dilla.model.RemoteId
 import chat.dilla.model.TrustStop
+import chat.dilla.model.micPress
 import chat.dilla.voice.Door
 import chat.dilla.voice.RoomBanner
 import chat.dilla.voice.RoomEnd
@@ -87,7 +88,7 @@ internal fun roomOf(host: Host, view: RoomView, output: OutputKind, sheet: RoomS
 internal fun callBarOf(view: RoomView): CallBar? {
     if (view.end != null || view.phase == CallPhase.Ended) return null
     val state = if (view.phase == CallPhase.Rejoining) CallBarState.Rejoining else if (view.dock.mic == MicView.On) CallBarState.Connected else CallBarState.Muted
-    return CallBar(CallPlace.Room(view.room, view.server), time = null, state)
+    return CallBar(CallPlace.Room(view.room, view.server), time = null, state, micLocked = dockOf(view.dock, OutputKind.Speaker).micPress == null)
 }
 
 /** Whether the system's call shows muted: any microphone but On, and a deafened person. */

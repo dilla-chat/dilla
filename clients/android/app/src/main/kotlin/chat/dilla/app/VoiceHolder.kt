@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -37,8 +38,8 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
     /** Counts the calls that started and ended: the pages read anew. */
     override val changes: StateFlow<Long> = count
     override val isLive: Boolean get() = controller.isLive
-    /** The room as the engine had it when a call was seen to be over: the pages keep what ended where no page read it. */
-    var ended: (RoomView?) -> Unit = {}
+    /** A call was seen to be over: the pages keep what ended where no page read it, by reading the room with what is handed here. */
+    var ended: suspend (read: () -> RoomView?) -> Unit = {}
 
     val system = AndroidCallSystem(context)
     val controller: CallController = CallController(system, VoiceLine(scope, calls, urgent) { held }, object : CallLife {
@@ -64,6 +65,8 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
 
     /** Asks the person for BLUETOOTH_CONNECT: the activity in sight sets it (BluetoothAsk), null while none is. */
     var bluetoothAsker: (suspend () -> Boolean?)? = null
+    /** A Join that waits for the permissions' answer. */
+    val waitingJoin = WaitingJoin()
 
     private val bluetooth = object : BluetoothAccess {
         private var refused = false
@@ -87,8 +90,9 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
     /** The room's pick in the Outputs sheet, by its Output.id. */
     override fun pickOutput(outputId: String) { scope.launch { routes.pick(outputId) } }
     override val routeState: StateFlow<Routes> get() = routes.state
-    override fun setMuted(on: Boolean) = controller.setMuted(on)
-    override fun setDeafened(on: Boolean) = controller.setDeafened(on)
+    // Once answered the pages read anew: the engine tells of a change it took, not of one it did not.
+    override fun setMuted(on: Boolean, answered: () -> Unit) = controller.setMuted(on) { answered(); count.value++ }
+    override fun setDeafened(on: Boolean, answered: () -> Unit) = controller.setDeafened(on) { answered(); count.value++ }
     override fun leave() = controller.leave()
 
     init {
@@ -113,7 +117,7 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
     }
 
     /** The room's Resume: a hold Telecom left after a phone call is lifted where it can be (never by the app coming into sight). */
-    override fun resume() { scope.launch { controller.resume() } }
+    override fun resume(refused: () -> Unit) { scope.launch { if (!controller.resume()) refused() } }
 
     /** Join on the holder's own scope: nothing of an activity's lifecycle cancels the call's start. */
     fun launchJoin(channelId: String, micAllowed: Boolean, answer: (String?) -> Unit) { scope.launch { answer(join(channelId, micAllowed)) } }
@@ -124,7 +128,7 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
         val voice = held ?: return
         scope.launch {
             val view = withContext(Dispatchers.IO) { try { voice.callView() } catch (stopped: EngineException) { null } }
-            if (view?.ended == true) ended(withContext(Dispatchers.IO) { try { voice.voiceRoom() } catch (stopped: EngineException) { null } })
+            if (view?.ended == true) ended { try { voice.voiceRoom() } catch (stopped: EngineException) { null } }
             controller.roomChanged(joined, view)
         }
     }
@@ -164,30 +168,20 @@ class BluetoothAsk(activity: ComponentActivity, private val holder: VoiceHolder)
 
 /**
  * Join from the app in sight: the microphone and the notification are asked at the first Join. A refused microphone joins listen-only; a
- * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A Join that waits for the
- * person's answer is dropped when the activity is made anew meanwhile (a turn of the phone): the new activity has no waiting Join, and the
- * person presses Join again; nothing joins that nobody sees.
+ * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A turn of the phone during the
+ * question keeps the waiting Join ([WaitingJoin]): the activity made anew gets the answer and joins.
  */
 class VoiceJoin(private val activity: ComponentActivity, private val holder: VoiceHolder) {
-    /** The Join that waits for the person's answer: its channel and what it tells. */
-    private var waiting: Pair<String, (String?) -> Unit>? = null
-    private val ask = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        val (channelId, answer) = waiting ?: return@registerForActivityResult
-        waiting = null
-        go(channelId, answer)
-    }
+    private val asking = JoinAsk(holder.waitingJoin, { WANTED.filterNot(::has) }, { ask.launch(it.toTypedArray()) }, ::go)
+    private val ask: ActivityResultLauncher<Array<String>> =
+        activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> asking.answered() }
 
     /** [answer]: null, or the code of a refusal (E_CALL_BUSY, E_STOPPED). */
-    fun join(channelId: String, answer: (String?) -> Unit = {}) {
-        val asked = WANTED.filterNot(::has)
-        if (asked.isEmpty()) return go(channelId, answer)
-        waiting = channelId to answer
-        ask.launch(asked.toTypedArray())
-    }
+    fun join(channelId: String, answer: (String?) -> Unit = {}) = asking.join(channelId, answer)
 
-    /** The join on the holder's scope, as the call outlives the activity (a turn of the phone during it); its answer only to a living activity. */
+    /** The join on the holder's scope, as the call outlives the activity (a turn of the phone during it); its answer goes to the pages' models. */
     private fun go(channelId: String, answer: (String?) -> Unit) {
-        holder.launchJoin(channelId, has(Manifest.permission.RECORD_AUDIO)) { code -> if (!activity.isDestroyed) answer(code) }
+        holder.launchJoin(channelId, has(Manifest.permission.RECORD_AUDIO), answer)
     }
 
     private fun has(permission: String) = ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED

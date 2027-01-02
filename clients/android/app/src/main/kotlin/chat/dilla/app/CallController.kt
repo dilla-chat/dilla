@@ -100,13 +100,12 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     }
 
     /** The app's or the notification's mute. */
-    fun setMuted(on: Boolean) { mute(on) }
+    fun setMuted(on: Boolean, answered: () -> Unit = {}) { mute(on, answered) }
 
     /** The app's deafen: a deafened person is muted too, and the notification shows it. */
-    fun setDeafened(on: Boolean) {
-        val current = call ?: return
-        if (current.ending) return
-        line.send({ it.voiceDeafen(on) }) { done -> if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
+    fun setDeafened(on: Boolean, answered: () -> Unit = {}) {
+        val current = call?.takeUnless { it.ending } ?: return answered()
+        line.send({ it.voiceDeafen(on) }) { done -> answered(); if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
         if (current.joined) shown(current)
     }
 
@@ -130,10 +129,12 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
      * where Telecom lets the call be active and no other call holds the line. Nothing else lifts Telecom's hold but Telecom's own onSetActive:
      * the app coming into sight does not (it would put a carrier call still under way on hold), as on the iPhone.
      */
-    suspend fun resume() {
-        val current = call ?: return
-        if (Pause.Hold !in current.pauses || current.ending) return
-        if (system.resume(current.id) && call === current) pause(Pause.Hold, false)
+    suspend fun resume(): Boolean {
+        val current = call ?: return true
+        if (Pause.Hold !in current.pauses || current.ending) return true
+        val resumed = system.resume(current.id)
+        if (resumed && call === current) pause(Pause.Hold, false)
+        return resumed
     }
 
     /** An audio route changed (task A5): the media reopens on it, once joined and not held. */
@@ -167,7 +168,8 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         line.send({
             // A hold ends with the engine's call it was told in: a held call leaves first, so that the hold told now is the next one's.
             if (current.wants(channelId) && current.holdNow.get()) {
-                it.voiceLeave()
+                // E_LEAVE_UNACKNOWLEDGED: the media ended all the same, and the move goes on.
+                runCatching { it.voiceLeave() }
                 synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
             }
             joinEngine(it, current, channelId, micAllowed)
@@ -185,7 +187,14 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
      */
     private fun joinEngine(voice: VoiceCalls, current: Call, channelId: String, micAllowed: Boolean) {
         if (!current.wants(channelId)) return
-        voice.voiceJoin(channelId, micAllowed)
+        try {
+            voice.voiceJoin(channelId, micAllowed)
+        } catch (refused: Exception) {
+            // Any way it fails, the engine's panic too (a RuntimeException). A refusal can leave an earlier room's call running, its microphone allowed, and the system's call is about to end:
+            // it is left here, before anything else is asked. A call already left needs no second leave.
+            if (!current.over.get()) runCatching { voice.voiceLeave() }
+            throw refused
+        }
         if (current.over.get()) voice.voiceLeave()
     }
 
@@ -226,10 +235,9 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
     }
 
     /** A mute, then the notification shows what the engine took: where it refused, the microphone as it still is. */
-    private fun mute(on: Boolean) {
-        val current = call ?: return
-        if (current.ending) return
-        line.send({ it.voiceMute(on) }) { done -> if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
+    private fun mute(on: Boolean, answered: () -> Unit = {}) {
+        val current = call?.takeUnless { it.ending } ?: return answered()
+        line.send({ it.voiceMute(on) }) { done -> answered(); if (!done && call === current && !current.ending) note(VoiceNote.MuteFailed) }
         if (current.joined) shown(current)
     }
 
@@ -254,14 +262,16 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         val now = current.pauses.isNotEmpty()
         current.holdNow.set(now)
         if (current.ending || now == was) return
-        if (current.joined) {
-            tellHold(current, now)
-            if (!now) line.send({ it.voiceRouteChanged() })
-        } else if (current.joining) {
+        // A join under way comes first, a move's too (the call is joined already then): what is queued waits for it, and the room it
+        // opens must not be open while a carrier call has the line.
+        if (current.joining) {
             // Beside the join under way: the engine holds the call it is starting, so its microphone never opens meanwhile. It says the
             // hold as it is when it runs, as the telling before the join does, so whichever the engine hears last is the latest.
             current.engineHeld = now
             line.sendNow({ synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) } })
+        } else if (current.joined) {
+            tellHold(current, now)
+            if (!now) line.send({ it.voiceRouteChanged() })
         }
     }
 

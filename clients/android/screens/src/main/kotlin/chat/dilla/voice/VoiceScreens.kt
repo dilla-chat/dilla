@@ -221,7 +221,7 @@ private fun RoomHeader(room: String, about: String, onBack: () -> Unit, end: Str
             DillaText(about, Type.extraSmall, color = when (tone) { Tone.Live -> Colors.liveText; Tone.Warn -> Colors.warn; Tone.Quiet -> Dilla.colors.textQuiet })
         }
     }
-    if (end != null) DillaText(end, Type.extraSmall, color = Dilla.colors.textQuiet)
+    if (end != null) DillaText(end, Type.extraSmall, Modifier.padding(end = Sizes.fieldPadding), Dilla.colors.textQuiet)
     }
 }
 
@@ -268,6 +268,8 @@ fun RoomScreen(state: RoomState, send: (RoomAction) -> Unit) = SheetOver(state.s
         val people = state.people.map { if (it.isYou) it.copy(microphoneOff = state.dock.mic != Mic.On, soundOff = state.dock.deafened, mutedByModerator = state.dock.mic == Mic.MutedByModerator) else it }
         // Not connected, rejoining or paused, nothing is told; with a lost or refused microphone only its banner.
         RoomHeard(state.copy(people = people))
+        // Resume that the system refused changes nothing on the page: the hold is told again.
+        Heard(state.resumeRefused.takeIf { it > 0 && banner == RoomBanner.OnHoldForPhoneCall }, Words.voiceRoomOnHoldDuringYourPhone().takeIf { state.resumeRefused > 0 && banner == RoomBanner.OnHoldForPhoneCall })
         val size = roomAvatar(people.size)
         if (stage != null && shown != null) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {

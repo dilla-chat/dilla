@@ -38,10 +38,19 @@ private class FakeCall : PhoneCall {
     override val routeState: StateFlow<Routes> = routes
     var answer: ((String?) -> Unit)? = null
     override fun join(channelId: String, answer: (String?) -> Unit) { asked += "join $channelId"; isLive = true; this.answer = answer }
-    override fun setMuted(on: Boolean) { asked += "mute $on" }
-    override fun setDeafened(on: Boolean) { asked += "deafen $on" }
+    /** With an engine behind it, a mute is asked of it and answered as the holder does, taken or not. */
+    var engine: FakeVoice? = null
+    override fun setMuted(on: Boolean, answered: () -> Unit) {
+        asked += "mute $on"
+        val voice = engine ?: return
+        runCatching { voice.voiceMute(on) }
+        answered()
+        changes.value += 1
+    }
+    override fun setDeafened(on: Boolean, answered: () -> Unit) { asked += "deafen $on" }
     override fun leave() { asked += "leave"; isLive = false }
-    override fun resume() { asked += "resume" }
+    var holdStays = false
+    override fun resume(refused: () -> Unit) { asked += "resume"; if (holdStays) refused() }
     override fun pickOutput(outputId: String) { asked += "pick $outputId" }
 }
 
@@ -181,6 +190,39 @@ class VoiceModelsTest {
         changed()
         model.send(RoomAction.Dock(DockAction.Mute))
         assertEquals("mute true", call.asked.last())
+    }
+
+    @Test fun aRefusedResumeIsCountedAndStaysCounted() = runTest {
+        live(room().copy(banner = VoiceBanner.OnHoldForPhoneCall, paused = true))
+        call.holdStays = true
+        val model = roomPage()
+        model.send(RoomAction.Resume)
+        assertEquals(1, model.state.value.resumeRefused)
+        changed()
+        model.send(RoomAction.Resume)
+        assertEquals(2, model.state.value.resumeRefused)
+    }
+
+    @Test fun aRefusedMuteIsForgottenOnceTheRoomIsReadAgainInTheRoomAndOnHome() = runTest {
+        live()
+        voice.muteFails = "E_TIMEOUT"
+        call.engine = voice
+        val model = roomPage()
+        model.send(RoomAction.Dock(DockAction.Mute))
+        runCurrent()
+        model.send(RoomAction.Dock(DockAction.Mute))
+        assertEquals("the room", listOf("mute true", "mute true"), call.asked)
+        runCurrent()
+        val home = home()
+        home.send(HomeAction.OnCall(CallBarAction.Mute))
+        runCurrent()
+        home.send(HomeAction.OnCall(CallBarAction.Mute))
+        assertEquals("the bar", List(4) { "mute true" }, call.asked)
+    }
+
+    @Test fun aMicrophoneThatIsNotThePersonsIsLockedOnTheBarToo() = runTest {
+        live(room(mic = MicView.MutedByModerator))
+        assertTrue(home().state.value.callBar!!.micLocked)
     }
 
     @Test fun aModeratorsMuteAsksNothing() = runTest {

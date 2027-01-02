@@ -469,7 +469,10 @@ test('the calls sheet says what its boards say', () => {
   const said = (id) => list.find((entry) => entry.id === id).spoken;
   // The ring is said, as RoomWatch says it. A button says what it does; “Muted” is what a moderator did.
   assert.deepEqual(said('K-5-calls:part=people'), ['Ada · you', 'Mira · speaking', 'Sam', 'Björn', 'Lin']);
-  assert.deepEqual(said('K-5-calls').slice(0, 5), ['Mute', 'Unmute', 'Mic off', 'Deafen', 'Undeafen']);
+  // Android says how a toggle stands beside what it does; the iPhone has it from the system.
+  const on = (platform) => said('K-5-calls').slice(0, 5).map((stop) => (typeof stop === 'string' ? stop : stop[platform]));
+  assert.deepEqual(on('ios'), ['Mute', 'Unmute', 'Mic off', 'Deafen', 'Undeafen']);
+  assert.deepEqual(on('android'), ['Mute · microphone on', 'Unmute · muted', 'Mic off', 'Deafen · Off', 'Undeafen · deafened']);
   // The list is open, and the last picture opens the rest.
   assert.equal(said('K-1-navigation:part=servers')[0], 'Midgard Crew. Close the server list');
   assert.ok(said('K-3-messages:part=cards').includes('picture, 4 of 10 · 6 more'));

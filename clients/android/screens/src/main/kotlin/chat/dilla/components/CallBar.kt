@@ -103,7 +103,7 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
             }
         }
         val muted = bar.state == CallBarState.Muted
-        SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }) {
+        SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }, enabled = !bar.micLocked) {
             Disc(if (muted) Icons.microphoneOff else Icons.microphone, if (muted) DiscLook.Off else DiscLook.Rest, Sizes.callBarDisc, Sizes.callBarIcon)
         }
         Spacer(Modifier.width(Sizes.rowPreviewGap))
@@ -138,7 +138,7 @@ fun HeaderCall(bar: CallBar, onAction: (CallBarAction) -> Unit) = Row(verticalAl
     }
     if (rejoining) return@Row
     val muted = bar.state == CallBarState.Muted
-    SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }) {
+    SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }, enabled = !bar.micLocked) {
         Box(Modifier.fillMaxSize(), Alignment.Center) { Sign(if (muted) Icons.microphoneOff else Icons.microphone, Sizes.headerIcon, if (muted) Colors.danger else Colors.textStrong) }
     }
 }

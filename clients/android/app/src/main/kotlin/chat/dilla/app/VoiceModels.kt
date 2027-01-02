@@ -19,7 +19,8 @@ import kotlinx.coroutines.launch
 class Calling(val call: PhoneCall, val desk: CallDesk) {
     fun output(): OutputKind = call.routeState.value.inUse ?: OutputKind.Speaker
     fun dock(view: DockView): DockState = dockOf(view, output())
-    fun seen(view: RoomView?): RoomView? = desk.seen(view, ::dock)
+    fun read(voices: VoiceCalls): RoomSeen = desk.read { voices.voiceRoom() }
+    fun seen(seen: RoomSeen): RoomView? = desk.seen(seen, ::dock)
 }
 
 /** The running client's voice calls. */
@@ -28,7 +29,7 @@ internal fun Session.voices(): VoiceCalls = client() as? VoiceCalls ?: throw Eng
 /** A voice channel before joining it. Opening it sends nothing; the room comes once the call has one. */
 class VoicePreviewModel(
     session: Session, private val page: Page.VoicePreview, private val calling: Calling, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
-) : Watching<VoicePreviewState, PreviewAction, Pair<VoicePreviewView, RoomView?>>(page.first, session, nav, scope, io) {
+) : Watching<VoicePreviewState, PreviewAction, Pair<VoicePreviewView, RoomSeen>>(page.first, session, nav, scope, io) {
     /** Join was pressed here and not refused yet. */
     private var asked = false
     private var answered = false
@@ -38,9 +39,9 @@ class VoicePreviewModel(
         scope.launch { calling.call.changes.collect { read() } }
     }
 
-    override fun fetch(status: StatusView) = session.voices().let { it.voicePreview(page.channelId) to it.voiceRoom() }
+    override fun fetch(status: StatusView) = session.voices().let { it.voicePreview(page.channelId) to calling.read(it) }
 
-    override fun publish(seen: Pair<VoicePreviewView, RoomView?>) {
+    override fun publish(seen: Pair<VoicePreviewView, RoomSeen>) {
         val (preview, raw) = seen
         val room = calling.seen(raw)
         if (room != null && room.channelId == page.channelId && room.end == null) {
@@ -73,9 +74,6 @@ class VoicePreviewModel(
     }
 }
 
-/** What the room page reads. No call is an answer of its own: Watching takes a null for an account that is gone. */
-data class RoomSeen(val view: RoomView?)
-
 /** The room of the call. An end stays until it is closed or left. */
 class RoomModel(
     session: Session, private val page: Page.VoiceRoom, private val calling: Calling, nav: Navigator, scope: CoroutineScope, io: CoroutineDispatcher,
@@ -95,16 +93,16 @@ class RoomModel(
         }
     }
 
-    override fun fetch(status: StatusView) = RoomSeen(session.voices().voiceRoom())
+    override fun fetch(status: StatusView) = calling.read(session.voices())
 
     override fun publish(seen: RoomSeen) {
-        val view = calling.seen(seen.view)
+        val view = calling.seen(seen)
         if (view == null || view.channelId != page.channelId) {
             // No call of this room any more: a live room goes, one that ended stays until it is closed. A join under way has none yet.
             if (now.value.end == null && (view != null || !calling.call.isLive)) leavePage()
             return
         }
-        now.value = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet)
+        now.value = roomOf(hostOf(session.host), view, calling.output(), now.value.sheet).copy(resumeRefused = now.value.resumeRefused)
     }
 
     private fun leavePage() { if (nav.top == page) nav.back() }
@@ -122,7 +120,7 @@ class RoomModel(
             is RoomAction.Volume -> tune(action.id, calling.desk.tuned(action.id.id).copy(volume = action.percent.coerceIn(0, MOST_VOLUME))) { voicePersonVolume(action.id.id, it.volume) }
             is RoomAction.MuteForMe -> tune(action.id, calling.desk.tuned(action.id.id).copy(mutedForMe = action.on)) { voiceMuteForMe(action.id.id, it.mutedForMe) }
             RoomAction.CloseSheet -> now.update { it.copy(sheet = null) }
-            RoomAction.Resume -> calling.call.resume()
+            RoomAction.Resume -> calling.call.resume { now.update { it.copy(resumeRefused = it.resumeRefused + 1) } }
             RoomAction.OpenSettings -> openSettings()
             RoomAction.Rejoin, RoomAction.MoveBack -> if (room.end != null) calling.desk.join(calling.call, page.channelId) { read() }
             RoomAction.Close -> { calling.desk.close(page.channelId); leavePage() }

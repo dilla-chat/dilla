@@ -65,6 +65,8 @@ data class RoomState(
     val paused: Boolean = false,
     /** The buttons whose page is there: the others are not drawn. */
     val offers: Set<VoiceLead> = emptySet(),
+    /** How often Resume was refused: each time is told. */
+    val resumeRefused: Int = 0,
 ) {
     override fun toString() = printed(room, server, people, ping, connected, dock, sheet, banner, end, stage, paused, id = id)
 }
