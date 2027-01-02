@@ -11,7 +11,7 @@
 # LK_CUSTOM_WEBRTC (webrtc-sys downloads nothing). cargo applies webrtc-sys's own JNI link arguments to webrtc-sys alone,
 # so the final link here exports the Java_livekit_org_webrtc_* natives that libwebrtc.a defines (an @rsp of --undefined and
 # --export-dynamic-symbol, and a version script naming them). LiveKit's Java classes, libwebrtc.jar, go to
-# $PHONE_ENGINE_OUT/libs/ for :engine. scripts/check-engine-features.sh refuses dilla-client's test features before the
+# $PHONE_ENGINE_OUT/libs/ for :engine. scripts/check-engine-features.sh refuses every test feature before the
 # compile, and scripts/check-engine-so.sh checks each stripped library (its size against size-budget.json too).
 # PHONE_ENGINE_PROBE=1 adds the testing probe (the feature factory-probe: the app's FactoryOnThePhone test); never for a
 # library that ships, so give it a PHONE_ENGINE_OUT of its own (check-engine-so.sh fails a shipped library that has it).
@@ -69,8 +69,9 @@ for abi in "${abis[@]}"; do
     bash "$here/../../scripts/tree-manifest.sh" "$webrtc" > "$sums.part" && mv "$sums.part" "$sums"
   fi
   [ -f "$webrtc/lib/libwebrtc.a" ] && [ -f "$webrtc/libwebrtc.jar" ] || { echo "build-android.sh: no libwebrtc in $webrtc" >&2; exit 1; }
-  # No dilla-client test code in what ships (it can carry no marker for check-engine-so.sh to find).
-  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$features" "$target"
+  # No test code in what ships (dilla-client can carry no marker for check-engine-so.sh to find); the probe build may
+  # have the probe, and that alone.
+  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$features" "$target" "${check_probe[@]}"
   # The natives libwebrtc.jar's classes call, as libwebrtc.a defines them: kept and exported at the final link.
   jni=$CARGO_TARGET_DIR/jni-$target
   mkdir -p "$jni"

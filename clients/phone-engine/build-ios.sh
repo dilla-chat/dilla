@@ -14,6 +14,9 @@
 # At most two compile jobs (CARGO_BUILD_JOBS overrides it), at the lowest priority. Exit: 0 built, 2 usage, else the failing step's.
 # PHONE_ENGINE_FEATURES: the engine's features, comma-separated; `voice` (the desktop's media, with LiveKit's libwebrtc) when
 # unset, as the app needs it (its test host calls the voice factory check). Set it empty for an engine without voice.
+# PHONE_ENGINE_WALK=1: the engine of the lounge walk (clients/ios/scripts/walk-engine.mjs), with PHONE_ENGINE_FEATURES=voice,testing.
+# Without it scripts/check-engine-features.sh refuses every test feature. Never for a library that ships, so give it a
+# PHONE_ENGINE_OUT of its own.
 # PHONE_ENGINE_LIBWEBRTC: a directory that scripts/fetch-libwebrtc.sh filled for aarch64-apple-ios and -sim
 # (ios-device-arm64-release/, ios-simulator-arm64-release/): each slice links that digest-checked libwebrtc
 # (LK_CUSTOM_WEBRTC) and webrtc-sys downloads nothing. Without it webrtc-sys fetches its own, unchecked.
@@ -39,6 +42,8 @@ done
 features=()
 wanted=${PHONE_ENGINE_FEATURES-voice}
 [ -z "$wanted" ] || features=(--features "$wanted")
+check_walk=()
+[ "${PHONE_ENGINE_WALK:-}" != 1 ] || check_walk=(--walk)
 # The pinned libwebrtc of a target, when PHONE_ENGINE_LIBWEBRTC names them.
 webrtc_of() {
   [ -n "${PHONE_ENGINE_LIBWEBRTC:-}" ] || return 0
@@ -55,8 +60,8 @@ slices=$out/slices
 rm -rf -- "$slices"
 for target in "${targets[@]}"; do
   webrtc=$(webrtc_of "$target")
-  # No dilla-client test code in what ships (as build-android.sh checks).
-  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target"
+  # No test code in what ships (as build-android.sh checks).
+  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target" ${check_walk[@]+"${check_walk[@]}"}
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
   # does not apply, and the app linked one object per crate with every Rust symbol exported.

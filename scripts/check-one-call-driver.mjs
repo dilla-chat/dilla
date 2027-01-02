@@ -6,8 +6,10 @@
  *   - `fn apply_epoch`, `fn follow_mute` or `fn feed_epochs` is defined other than once in the repository's Rust sources
  *     (a second copy is a driver that the gates do not test; none at all means the check has lost what it guards), or
  *   - code that ships, outside clients/desktop/dilla-client, reaches past the voice feature to the calls: any `.calls()`
- *     or `calls_with` (the way to a `Calls` handle), the name `Calls` however it is imported (nested, aliased, a glob of
- *     dilla_client::calls, which is flagged too), or anything named `media_epoch`.
+ *     or `calls_with` (the way to a `Calls` handle), a path that names the function `calls` (`Client::calls(c)`,
+ *     `<Client>::calls`, `dilla_client::Client::calls` as a value; a module `calls` is a path that goes on, or a `use`), the
+ *     name `Calls` however it is imported (nested, aliased, a glob of dilla_client::calls, which is flagged too), or anything
+ *     named `media_epoch`.
  * The duplicate rule matches by name: any `fn` of one of those names counts, whatever its signature or module.
  * Out of scope for the second rule: dilla-client (it owns the calls), core/ (the core's own `DillaGroup::media_epoch` is
  * what dilla-client's call gate wraps), testkit/ (test support), and test code: a crate's tests/, benches/ and examples/
@@ -194,6 +196,9 @@ function withoutTests(code) {
 const BYPASSES = [
   [/\bCalls\s*::\s*(?:<[^<>]*>\s*::\s*)?join\b/g, '`Calls::join`: join through `Client::voice().join`'],
   [/\.\s*calls(?:_with)?\s*\(/g, '`.calls()`: the `Calls` handle is dilla-client\'s; join through `Client::voice().join`'],
+  // The function by a path (`Client::calls(c)`, `<Client>::calls`, `Client::calls` passed on). A module `calls` is a path
+  // that goes on (`calls::CallPhase`) or stands in a `use`, where no associated function can.
+  [/(?<!\buse\b[^;=()]*)::\s*(?:r#)?calls\b(?!\s*::)/g, 'a path to `Client::calls`: the `Calls` handle is dilla-client\'s; join through `Client::voice().join`'],
   [/\bcalls_with\b/g, '`calls_with`: the `Calls` handle is dilla-client\'s; join through `Client::voice().join`'],
   [/\bCalls\b/g, 'the `Calls` handle: calls are reached through `Client::voice()`'],
   [/\bdilla_client\s*::\s*calls\s*::\s*\*/g, 'a glob of dilla_client::calls: calls are reached through `Client::voice()`'],
