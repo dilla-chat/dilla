@@ -50,6 +50,9 @@ import ScreenModels
   @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
   /// The room's dock against the person's presses (DockPresses): what a press sends, and what the dock draws.
   @ObservationIgnored private var presses = DockPresses(room: DockState())
+  /// The presses sent so far, in order: each waits for the one before, CallKit's round trip included, so the engine hears them as
+  /// they were pressed.
+  @ObservationIgnored private var lastPress: Task<Void, Never>?
   /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
   @ObservationIgnored private var joining = false
   /// The refresh that runs last: the next waits for it.
@@ -824,7 +827,9 @@ extension Session {
   private func press(_ button: DockPresses.Button, on page: Page<RoomState, RoomAction>) {
     guard page.state.end == nil, let (send, number) = presses.press(button) else { return }
     draw(on: page)
-    Task {
+    let before = lastPress
+    lastPress = Task {
+      await before?.value
       switch send {
       case .mute(let on): await phoneCall?.setMuted(on)
       case .deafen(let on): await phoneCall?.setDeafened(on)

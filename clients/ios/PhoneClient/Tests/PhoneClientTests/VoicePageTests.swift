@@ -234,12 +234,15 @@ extension SessionTests {
     let session: Session
     let system = FakeSystem()
     let calls: CallKitController
+    /// The engine's calls, in order: settled once every call asked so far has run.
+    let line: VoiceLine
 
     init(_ make: (StandIn) -> Session) {
       engine = StandIn(keys: keys, answerAfter: nil)
       engine.hasVoice = true
       session = make(engine)
       let line = VoiceLine { [weak session] in session?.voice }
+      self.line = line
       calls = CallKitController(
         route: .callKit, system: system, audio: AudioSessionController(port: FakePort()), line: line, life: session, microphone: { true })
       system.controller = calls
@@ -365,14 +368,36 @@ extension SessionTests {
     #expect(session.room?.state.dock.micPress == false)
   }
 
+  /// Deafened, the Microphone (an unmute, through CallKit's round trip), then the Headset before that trip is over: the engine
+  /// hears them in the order pressed, and ends deafened, the microphone closed (the re-review's I1).
+  @Test func pressesReachTheEngineInTheOrderPressed() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    session.room?.send(.deafen)
+    try await until("deafened") { v.engine.dock?.deafened == true && session.room?.state.dock.deafened == true }
+    try await until("the press answered") { session.room?.state.dock.micPress == false }
+    let trip = Gate()
+    v.system.mutesPerformLater = trip
+    session.room?.send(.mic)
+    try await until("the unmute asked, its action on its way") { trip.waiters == 1 }
+    session.room?.send(.deafen)
+    #expect(session.room?.state.dock.deafened == true, "the last press is drawn")
+    trip.open()
+    // The round trip's end runs on the main actor: its mute is on the line after these, and the line then drains.
+    for _ in 0..<50 { await Task.yield() }
+    await v.line.settled()
+    #expect(v.engine.dock?.deafened == true && v.engine.dock?.mic == .muted, "\(String(describing: v.engine.dock))")
+  }
+
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.
   @Test func twoPressesBeforeTheRoomShowsTheFirstTurnItAround() async throws {
     let v = try await inLounge()
     let session = v.session
     session.room?.send(.mic)
     session.room?.send(.magicTap)
-    try await until("both reach the system") { v.system.requests.filter { if case .mute = $0 { true } else { false } }.count == 2 }
-    #expect(v.system.requests.compactMap { if case .mute(_, let on) = $0 { on } else { nil } } == [true, false])
+    try await until("both reach the system") { v.system.requests.filter { if case .mute = $0 { true } else { false } }.count >= 2 }
+    // The presses, in order; a view of the engine's from between them may have the lock screen catch up after, without the engine.
+    #expect(v.system.requests.compactMap { if case .mute(_, let on) = $0 { on } else { nil } }.prefix(2) == [true, false])
     try await until("on again") { session.room?.state.dock.mic == .on && v.engine.dock?.mic == .on }
   }
 

@@ -304,6 +304,10 @@ extension CallKitController: PhoneCall {}
   }
   private var call: Call?
   private var nextRoute: CallRoute?
+  /// The app's mutes CallKit was asked for, and those it has performed: a request can be answered before its action comes.
+  private var mutesAsked = 0
+  private var mutesTaken = 0
+  private var waitingForMutes: [(upTo: Int, go: CheckedContinuation<Void, Never>)] = []
   /// The room pressed last, while the microphone is asked for: the call goes there.
   private var pressed: String?
 
@@ -400,7 +404,14 @@ extension CallKitController: PhoneCall {}
     guard let call else { return }
     switch route {
     case .callKit:
-      do { try await system.request(.mute(call.id, on)) } catch {
+      mutesAsked += 1
+      let mine = mutesAsked
+      do {
+        try await system.request(.mute(call.id, on))
+        // Taken: its action may still be on its way (CallKit's round trip). The engine hears it before this returns.
+        if mutesTaken < mine, self.call?.id == call.id { await withCheckedContinuation { waitingForMutes.append((mine, $0)) } }
+      } catch {
+        mutesTaken = max(mutesTaken, mine)
         note(.muteFailed)
         if on { mute(true) }
       }
@@ -498,7 +509,16 @@ extension CallKitController: PhoneCall {}
     // The person's: the engine takes it, and says so in its next view.
     call?.wanted = on
     mute(on)
+    tookMute()
     return true
+  }
+
+  /// A mute of the app's performed (or the call gone): what waited for it goes on.
+  private func tookMute(all: Bool = false) {
+    mutesTaken = all ? mutesAsked : min(mutesTaken + 1, mutesAsked)
+    let ready = waitingForMutes.filter { $0.upTo <= mutesTaken }
+    waitingForMutes.removeAll { $0.upTo <= mutesTaken }
+    ready.forEach { $0.go.resume() }
   }
 
   /// CXSetHeldCallAction: the engine's hold; its end opens the media again on the current route.
@@ -622,6 +642,7 @@ extension CallKitController: PhoneCall {}
   private func finish(failed: Bool, report: Bool) async {
     guard let ended = call else { return }
     call = nil
+    tookMute(all: true)
     if route == .callKit, report { system.reportEnded(ended.id, failed: failed) }
     if route == .inApp { audio.activate(false) }
     audio.callEnds()

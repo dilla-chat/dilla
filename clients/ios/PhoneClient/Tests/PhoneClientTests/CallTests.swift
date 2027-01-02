@@ -914,6 +914,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var refusesStarts = false
   /// Mutes wait here, the request not yet answered, until it opens.
   var mutesWait: Gate?
+  /// CallKit's round trip: a mute's request is answered at once, and its action comes once this opens.
+  var mutesPerformLater: Gate?
 
   func request(_ action: CallAction) async throws {
     requests.append(action)
@@ -922,6 +924,13 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
       if refusesStarts { throw CocoaError(.featureUnsupported) }
     }
     if case .mute = action, let mutesWait { await mutesWait.wait() }
+    if case .mute = action, let later = mutesPerformLater {
+      Task { @MainActor in
+        await later.wait()
+        self.perform(action)
+      }
+      return
+    }
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
     if refusesMutes, case .mute = action { throw CocoaError(.featureUnsupported) }
