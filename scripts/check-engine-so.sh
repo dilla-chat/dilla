@@ -34,14 +34,9 @@ for f in "$so" "$webrtc"; do
 done
 
 here=$(cd "$(dirname "$0")" && pwd)
-llvm=${LLVM_BIN:-}
-if [ -z "$llvm" ] && [ -n "${ANDROID_HOME:-}" ]; then
-  llvm=$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/$(uname | tr '[:upper:]' '[:lower:]')-x86_64/bin
-fi
-tool() {
-  if [ -n "$llvm" ] && [ -x "$llvm/$1" ]; then echo "$llvm/$1"; return; fi
-  command -v "$1" || { echo "check-engine-so: no $1 (set LLVM_BIN or ANDROID_HOME)" >&2; exit 2; }
-}
+# shellcheck source=lib/engine-hooks.sh
+. "$here/lib/engine-hooks.sh"
+tool() { llvm_tool "$1" || { echo "check-engine-so: no $1 (set LLVM_BIN or ANDROID_HOME)" >&2; exit 2; }; }
 nm=$(tool llvm-nm) || exit 2
 readelf=$(tool llvm-readelf) || exit 2
 
@@ -62,15 +57,7 @@ for sym in JNI_OnLoad Java_chat_dilla_engine_NativeInit_initAndroid ffi_phone_en
   grep -qx -- "$sym" <<<"$exported" || finding "does not export $sym"
 done
 grep -qE '^uniffi_phone_engine_fn_' <<<"$exported" || finding "exports no UniFFI function (uniffi_phone_engine_fn_*)"
-grep -qE '^dilla_testing_build_' <<<"$exported" &&
-  finding "is a build with test hooks: it exports $(grep -E '^dilla_testing_build_' <<<"$exported" | paste -sd, -)"
-# The iPhone's test-host check is for Apple's static library alone; a shipped Android library exports no such hook.
-grep -qx 'phone_engine_voice_factory_check' <<<"$exported" && finding "exports phone_engine_voice_factory_check (the iPhone's test-host hook)"
-if grep -q 'voice_factory_probe' <<<"$exported"; then
-  [ "$probe" = --probe ] || finding "carries the testing probe voice_factory_probe (the feature factory-probe is compiled in)"
-elif [ "$probe" = --probe ]; then
-  finding "has no voice_factory_probe, and --probe asked for a probe build"
-fi
+refuse_hooks "" "$exported" "$probe"
 
 # 16 KB pages: each LOAD's alignment (the last column of llvm-readelf -lW) is a power of two of at least 0x4000.
 loads=$("$readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }')

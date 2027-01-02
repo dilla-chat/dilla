@@ -58,8 +58,17 @@ function budget(json) {
   return path;
 }
 const apkBudget = (bytes) => budget({ android: { 'arm64-v8a': { apk: bytes } } });
-const run = (args, { classes = KEPT, natives = NATIVES, aligned = true, sizes = apkBudget(1e9), kotlin = GLUE } = {}) => spawnSync('bash', [script, ...args], {
-  encoding: 'utf8', env: { ...process.env, DEXDUMP: dex(classes, natives), ZIPALIGN: tool('zipalign', '', aligned ? 0 : 1), ENGINE_SIZE_BUDGET: sizes, PHONE_ENGINE_OUT: kotlin },
+/** An LLVM_BIN whose llvm-nm lists these exported names for any library. */
+function nm(symbols, code = 0) {
+  const bin = join(dir, `llvm${++n}`);
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'llvm-nm'), `#!/bin/sh\ncat <<'END'\n${symbols.join('\n')}\nEND\nexit ${code}\n`);
+  chmodSync(join(bin, 'llvm-nm'), 0o755);
+  return bin;
+}
+const SHIPPED = ['JNI_OnLoad', 'uniffi_phone_engine_fn_func_canonical_address'];
+const run = (args, { classes = KEPT, natives = NATIVES, aligned = true, sizes = apkBudget(1e9), kotlin = GLUE, llvm = nm(SHIPPED) } = {}) => spawnSync('bash', [script, ...args], {
+  encoding: 'utf8', env: { ...process.env, LLVM_BIN: llvm, DEXDUMP: dex(classes, natives), ZIPALIGN: tool('zipalign', '', aligned ? 0 : 1), ENGINE_SIZE_BUDGET: sizes, PHONE_ENGINE_OUT: kotlin },
 });
 const arm64 = [['classes.dex'], ['lib/arm64-v8a/libphone_engine.so'], ['lib/arm64-v8a/libjnidispatch.so']];
 
@@ -158,4 +167,20 @@ test('bad usage, a missing APK, or a dexdump that reads nothing is a tool error 
   assert.equal(run([]).status, 2);
   assert.equal(run([join(dir, 'absent.apk'), 'arm64-v8a']).status, 2);
   assert.equal(run([apk(arm64), 'arm64-v8a'], { classes: [] }).status, 2);
+});
+
+for (const [what, symbol, said] of [
+  ['a build with test hooks', 'dilla_testing_build_dilla_media@@JNI_WEBRTC', /is a build with test hooks: it exports dilla_testing_build_dilla_media/],
+  ['the testing probe', 'voice_factory_probe', /carries the testing probe/],
+  ['the iPhone\'s test-host hook', 'phone_engine_voice_factory_check', /exports phone_engine_voice_factory_check/],
+]) {
+  test(`an engine in the APK that is ${what} fails`, { skip }, () => {
+    const r = run([apk(arm64), 'arm64-v8a'], { llvm: nm([...SHIPPED, symbol]) });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, said);
+  });
+}
+
+test('an engine whose names cannot be read is a tooling error', { skip }, () => {
+  assert.equal(run([apk(arm64), 'arm64-v8a'], { llvm: nm([], 1) }).status, 2);
 });

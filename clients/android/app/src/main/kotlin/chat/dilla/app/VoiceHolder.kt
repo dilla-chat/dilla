@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
  * held until the call ends, so that a call is never asked of another client. The session keeps that client running while the call lives, out
  * of sight too (Session's CallLife). After each change of the client it reads the call: the engine's end of it ends the service.
  */
-class VoiceHolder(context: Context, private val session: Session) : CallControls {
+class VoiceHolder(context: Context, private val session: Session, internal val refusals: Refusals) : CallControls {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val calls = Executors.newSingleThreadExecutor { Thread(it, "voice").apply { isDaemon = true } }.asCoroutineDispatcher()
     private val urgent = Executors.newSingleThreadExecutor { Thread(it, "voice-now").apply { isDaemon = true } }.asCoroutineDispatcher()
@@ -167,14 +167,14 @@ class BluetoothAsk(activity: ComponentActivity, private val holder: VoiceHolder)
 }
 
 /**
- * Join from the app in sight: the microphone and the notification are asked at the first Join. A refused microphone joins listen-only; a
- * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A turn of the phone during the
- * question keeps the waiting Join ([WaitingJoin]): the activity made anew gets the answer and joins.
+ * Join from the app in sight: the microphone and the notification are asked at the first Join, each once ([JoinAsk]). A refused microphone joins
+ * listen-only; a refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A turn of the
+ * phone during the question keeps the waiting Join ([WaitingJoin]): the activity made anew gets the answer and joins.
  */
 class VoiceJoin(private val activity: ComponentActivity, private val holder: VoiceHolder) {
-    private val asking = JoinAsk(holder.waitingJoin, { WANTED.filterNot(::has) }, { ask.launch(it.toTypedArray()) }, ::go)
+    private val asking = JoinAsk(holder.waitingJoin, WANTED, ::has, holder.refusals, { ask.launch(it.toTypedArray()) }, ::go)
     private val ask: ActivityResultLauncher<Array<String>> =
-        activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> asking.answered() }
+        activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result -> asking.answered(result) }
 
     /** [answer]: null, or the code of a refusal (E_CALL_BUSY, E_STOPPED). */
     fun join(channelId: String, answer: (String?) -> Unit = {}) = asking.join(channelId, answer)

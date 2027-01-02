@@ -80,18 +80,21 @@ class DillaApp : Application() {
     val session: Session by lazy { Session(engine, library, ::systemRoots, Preferences(this)) }
     val nav: Navigator by lazy { Navigator(if (session.instance != null) Page.Home else Page.Start) }
     /** A voice call, as long as the process: it holds its client while the call lives (VoiceHolder). */
-    val voice: VoiceHolder by lazy { VoiceHolder(this, session).also { holder -> holder.ended = { read -> desk.seen(withContext(Dispatchers.IO) { desk.read(read) }) { dock -> dockOf(dock, OutputKind.Speaker) } } } }
+    val voice: VoiceHolder by lazy { VoiceHolder(this, session, Preferences(this)).also { holder -> holder.ended = { read -> desk.seen(withContext(Dispatchers.IO) { desk.read(read) }) { dock -> dockOf(dock, OutputKind.Speaker) } } } }
     /** What the voice pages share. */
     val desk = CallDesk()
     val texts: Texts by lazy { PhoneTexts(this) }
 }
 
 /** The instance the app opens, kept in the app's preferences: an id only. */
-private class Preferences(context: Context) : Remembered {
+private class Preferences(context: Context) : Remembered, Refusals {
     private val preferences = context.getSharedPreferences("app", Context.MODE_PRIVATE)
     override var instance: String?
         get() = preferences.getString("instance", null)
         set(value) { preferences.edit().putString("instance", value).apply() }
+    override var refused: Set<String>
+        get() = preferences.getStringSet("refused", null).orEmpty().toSet()
+        set(value) { preferences.edit().putStringSet("refused", value).apply() }
     override var gapsTold: String?
         get() = preferences.getString("gapsTold", null)
         set(value) { preferences.edit().putString("gapsTold", value).apply() }
