@@ -137,6 +137,17 @@ async fn join_with_media_args(
     .unwrap()
 }
 
+/// The call `c` joined, once its state shows it. The join answers before the snapshot that carries the call is published
+/// (the publisher applies it a moment later: `a_join_right_after_a_leave_joins`), and a busy publisher can take longer
+/// than the media takes to connect, so the state is waited for, never read at once.
+async fn in_own_call(c: &Client) -> [u8; 16] {
+    let s = until(c, "the call is shown", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.call_id.is_some()
+    })
+    .await;
+    s.voice.call.call_id.expect("the call's id")
+}
+
 fn in_call(s: &AppState, voice: ChannelId, device: [u8; 16], bits: u8) -> bool {
     s.voice
         .participants(voice)
@@ -1277,7 +1288,7 @@ async fn a_moderator_move_rejoins_the_new_channel() {
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     listed(&b, target).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     a.voice_moderation()
         .move_member(w.voice, UserId(w.bob.user_id), target)
         .await
@@ -1303,7 +1314,7 @@ async fn a_deafened_members_call_restarts_when_its_room_gives_up() {
     let (w, community, _) = moderated_world("voice-mod-restart").await;
     let (a, b) = (client(&w.alice).await, client(&w.bob).await);
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let first = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let first = in_own_call(&b).await;
     a.voice_moderation()
         .set(community, UserId(w.bob.user_id), false, true)
         .await
@@ -1357,7 +1368,7 @@ async fn a_given_up_room_that_may_not_restart_is_a_plain_idle() {
     let w = world("voice-lost-plain").await;
     let b = client(&w.bob).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     let seen = record_calls(&b);
     b.voice()
         .lost(call, "E_CALL_ENDED")
@@ -1383,7 +1394,7 @@ async fn a_disconnected_room_that_is_not_restarted_settles_its_move() {
     let w = world("voice-lost-settle").await;
     let b = client(&w.bob).await;
     let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
-    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    let call = in_own_call(&b).await;
     let seen = record_calls(&b);
     b.voice()
         .lost(call, "E_DISCONNECTED")
@@ -1493,7 +1504,8 @@ async fn a_line_reaches_the_others_and_no_joiner() {
     .await;
     let lounge = lounge.channel_named(community, "Lounge").unwrap().id;
     enter(&m, lounge).await;
-    assert!(!m.state().borrow().voice.chat.joined_late, "she began it");
+    let began = until(&m, "mira is in", |s| s.voice.call.phase == CallPhase::In).await;
+    assert!(!began.voice.chat.joined_late, "she began it");
     enter(&a, lounge).await;
     until(&a, "ada joined late", |s| s.voice.chat.joined_late).await;
     enter(&a2, lounge).await;
@@ -1695,7 +1707,13 @@ async fn a_waiting_line_reaches_no_later_call() {
             assert_eq!(still, waiting, "they wait until he leaves");
         }
         b.voice().leave().await.unwrap().expect("bob leaves");
-        assert!(texts(&b).is_empty(), "the lines go with the call");
+        // The leave answers before its Idle is published: that snapshot is waited for, and the lines end with the call
+        // in it (`end_call`), not later.
+        let out = until(&b, "bob is out", |s| s.voice.call.phase == CallPhase::Idle).await;
+        assert!(
+            out.voice.chat.lines.is_empty(),
+            "the lines go with the call"
+        );
         let control = w.host.control.clone();
         tokio::task::spawn_blocking(move || world::advance_clock(&control, 60, false))
             .await
@@ -1727,6 +1745,50 @@ async fn a_waiting_line_reaches_no_later_call() {
     }
 }
 
+/// A line written the moment somebody joined is delivered, to the joiner too: the writer's call gate may still hold the
+/// joiner's leaf pending (`E_DEVICE_LIST_STALE`, their device list not read yet), or the line be sealed for the epoch
+/// before the join (422, rule `"epoch"`), and the send is built again once per cause rather than failed for good. Three
+/// joins, each as close to the line as a person could be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_line_just_after_a_join_is_delivered() {
+    let w = world("voice-line-join").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    enter(&a, w.voice).await;
+    until(&a, "alice is in", |s| s.voice.call.phase == CallPhase::In).await;
+    listed(&b, w.voice).await;
+    // Three lines from one device, each within the instance's limit (four call states per ten seconds). A line refused
+    // for its epoch spends one of those too (the limit is taken before the epoch is checked) and the host's clock
+    // stands still, so each join is given a window of its own: the clock moves ten seconds after it.
+    for n in 0..3 {
+        together(&[&a], 1).await;
+        b.voice().join(w.voice).await.unwrap().expect("bob joins");
+        let text = format!("just now {n}");
+        // As soon as the window lets her: while her call's gate holds bob's leaf pending her call is paused, and the
+        // chat refuses to be written into (the published state a writer sees). A line written before the pause is
+        // published is the one the rebuild carries.
+        if say(&a, &text) == Err(ChatRefused::Paused) {
+            until(&a, "alice's call is not paused", |s| !s.voice.call.paused()).await;
+            say(&a, &text).expect("written");
+        }
+        let ended = until(&a, "alice's line is answered", |s| {
+            line_in(s, &text)
+                .is_some_and(|l| matches!(l.state, LineState::Sent | LineState::Failed))
+        })
+        .await;
+        let state = line_in(&ended, &text).unwrap().state;
+        assert_eq!(state, LineState::Sent, "line {n}");
+        until(&b, "bob reads it", |s| line_in(s, &text).is_some()).await;
+        b.voice().leave().await.unwrap().expect("bob leaves");
+        until(&b, "bob is out", |s| s.voice.call.phase == CallPhase::Idle).await;
+        let control = w.host.control.clone();
+        tokio::task::spawn_blocking(move || world::advance_clock(&control, 10, false))
+            .await
+            .unwrap();
+    }
+    drop((a, b));
+}
+
 /// Writes `text` into the chat of the call `client` is in.
 fn say(client: &Client, text: &str) -> Result<[u8; 16], ChatRefused> {
     let call = client.state().borrow().voice.call.group_id;
@@ -1746,6 +1808,8 @@ async fn a_flood_of_lines_holds_back_no_mute() {
         in_call(s, w.voice, w.bob.device_id, flags::IN_CALL)
     })
     .await;
+    // Bob's own state carries the call `say` writes into: the join answered before it was shown.
+    in_own_call(&b).await;
     let mut flood = 0;
     while flood < 50 && say(&b, &format!("flood {flood}")).is_ok() {
         flood += 1;

@@ -34,11 +34,11 @@ use tokio::time::Instant;
 use crate::calls::CallPhase;
 use crate::client::Inner;
 use crate::features::call_chat::{self, ChatText};
+use crate::features::call_send::{self, SendError};
 use crate::features::moderation::Moderation;
 use crate::gateway::frames::Value;
 use crate::state::voice::{PendingCallState, ReceivedShare, ShareSetting, VoiceState};
 use crate::state::{AppState, CommunityId, DeviceId, UserId};
-use crate::sync::assets::upload_of;
 use crate::sync::requests::ENDS_WITH_CALLER;
 use crate::sync::timeline::{CallStateBody, CallStateRow};
 
@@ -53,6 +53,10 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(3);
 pub const ASK_AGAIN: Duration = Duration::from_secs(60);
 /// The longest one post, or one question about a timeout, may take: a dead connection holds nothing else back.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// A quality or a watched set that is not taken now ([`Refused::NotNow`]) is tried again after this, doubling per try
+/// up to [`NOT_NOW_MAX`] in one call epoch ([`Pacer::not_now`]): each try may read the group's leaves again.
+const NOT_NOW_FIRST: Duration = Duration::from_secs(1);
+const NOT_NOW_MAX: Duration = Duration::from_secs(30);
 /// The highest height and rate a receiver takes (the core refuses more already).
 const MAX_HEIGHT: u64 = 8640;
 const MAX_FPS: u64 = 240;
@@ -259,6 +263,10 @@ pub struct Pacer {
     changed: Option<Instant>,
     /// The instance's limit was met (429): nothing is sent before this.
     limited: Option<Instant>,
+    /// The call group and epoch a quality or a watched set was not taken now in, and when to try again
+    /// ([`Pacer::not_now`]); and how many tries in a row were not taken.
+    not_now: Option<([u8; 16], u64, Instant)>,
+    not_now_streak: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +295,8 @@ impl Default for Pacer {
             refused: None,
             changed: None,
             limited: None,
+            not_now: None,
+            not_now_streak: 0,
         }
     }
 }
@@ -399,6 +409,20 @@ impl Pacer {
                 None
             }
         };
+        // A quality or a watched set not taken now waits out its back-off in the same epoch; a new epoch tries at once.
+        let backed = match self.not_now {
+            Some((g, e, at)) if (g, e) == (group, epoch) => (now < at).then_some(at),
+            Some(_) => {
+                self.not_now = None;
+                self.not_now_streak = 0;
+                None
+            }
+            None => None,
+        };
+        let refused = match (refused, backed) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         let quality = refused.is_none() && self.quality_due(now, group, epoch);
         let watching = refused.is_none() && self.watching_due(now, group, epoch);
         let line_first = self.line_first && self.line.is_some();
@@ -474,6 +498,23 @@ impl Pacer {
             Last::Line => return,
         }
         self.line_first = true;
+    }
+
+    /// The last quality or watched set was not taken now (a commit in between, a joiner's leaf still pending) in the call
+    /// `group` at `epoch`: it is owed ([`Pacer::failed`]) and tried again after [`NOT_NOW_FIRST`], doubling per try in a
+    /// row up to [`NOT_NOW_MAX`]. A line is not held back by it.
+    pub fn not_now(&mut self, group: [u8; 16], epoch: u64, now: Instant) {
+        let wait = NOT_NOW_FIRST
+            .saturating_mul(1 << self.not_now_streak.min(5))
+            .min(NOT_NOW_MAX);
+        self.not_now_streak = self.not_now_streak.saturating_add(1);
+        self.not_now = Some((group, epoch, now + wait));
+    }
+
+    /// A send was taken: the back-off of [`Pacer::not_now`] starts over.
+    pub fn taken(&mut self) {
+        self.not_now = None;
+        self.not_now_streak = 0;
     }
 
     /// The instance's limit is met: nothing of any kind is sent before `until`.
@@ -671,10 +712,20 @@ impl Refused {
         }
     }
 
-    /// The core's refusal to seal. `E_CORE_STATE`: a commit or a proposal is pending, as when somebody joins or leaves. A
-    /// leaf's verdict: somebody's new device, whose signed list is being read; a changed identity is none, and stays.
+    /// The instance's refusal, after the send's one rebuild ([`call_send`]). A send sealed for the epoch before a join
+    /// whose catch-up did not pass it (422 rule `"epoch"`) is passed by the next try, sealed anew, as 409 and 425 are.
+    fn of_refusal(e: &crate::sync::api::ApiError) -> Self {
+        if call_send::epoch_refused(e) {
+            return Self::NotNow;
+        }
+        Self::of_answer(e.status, &e.code, e.retry_after_ms)
+    }
+
+    /// The core's refusal to seal, after the send's one rebuild ([`call_send`]). `E_CORE_STATE`: a commit or a proposal
+    /// is pending, as when somebody joins or leaves. A pending leaf or a leaf's verdict ([`call_send::gate_pending`]):
+    /// somebody's new device, whose signed list is being read; a changed identity is none, and stays.
     fn of_core(code: &str) -> Self {
-        if code == "E_CORE_STATE" || crate::features::voice::is_leaf_verdict(code) {
+        if code == "E_CORE_STATE" || call_send::gate_pending(code) {
             Self::NotNow
         } else {
             Self::Never
@@ -791,11 +842,24 @@ async fn one(
         What::Chat { line, .. } => Some(*line),
         What::Quality(_) | What::Watching(_) => None,
     };
+    // Set while an upload of this send is out: given up on before one was (a rebuild's read of the leaves or of the
+    // group still running, or the upload still waiting for its turn on the group's lane), it cannot have gone, so it is
+    // not taken now rather than lost (M1).
+    let in_flight = std::sync::atomic::AtomicBool::new(false);
     let answer = tokio::select! {
-        r = post(inner, s, send) => r,
-        () = tokio::time::sleep_until(limit) => Err(Refused::Lost),
+        r = post(inner, s, send, &in_flight) => r,
+        () = tokio::time::sleep_until(limit) => Err(
+            if in_flight.load(std::sync::atomic::Ordering::Acquire) {
+                Refused::Lost
+            } else {
+                Refused::NotNow
+            },
+        ),
         () = left(states, group) => Err(Refused::Left),
     };
+    if answer.is_ok() {
+        lock(&s.pacer).taken();
+    }
     let refused = match (answer, line) {
         (Ok((log_seq, recv_ts)), Some(line)) => {
             let ts_ms = recv_ts.saturating_mul(1000);
@@ -827,6 +891,12 @@ async fn one(
             let it = move |s: &mut AppState| call_chat::failed(&mut s.voice, Some(line));
             inner.publish_settled(it).await?;
         }
+        // Review I-B: not every second, as a line is (it has its 30 s), but backed off in the pacer, lines unheld.
+        (Refused::NotNow, None) => {
+            if let Some((_, epoch)) = call {
+                lock(&s.pacer).not_now(group, epoch, Instant::now());
+            }
+        }
         (Refused::Never | Refused::NotNow | Refused::Lost, _) => {
             if let (Refused::Lost, Some(line)) = (refused, line) {
                 let it = move |s: &mut AppState| call_chat::unanswered(&mut s.voice, line);
@@ -850,11 +920,16 @@ async fn left(states: &mut tokio::sync::watch::Receiver<Arc<AppState>>, group: [
 
 /// Seals and posts one call state. Answers its place in the group's log and the instance's receive time (Unix seconds).
 /// Dropped, it is not sent later: a line that failed, or whose call this device left, stays unsent.
-async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> Result<(u64, u64), Refused> {
+async fn post(
+    inner: &Arc<Inner>,
+    s: &Sender,
+    send: Send,
+    in_flight: &std::sync::atomic::AtomicBool,
+) -> Result<(u64, u64), Refused> {
     use std::sync::atomic::Ordering;
     #[cfg(test)]
     if let Some(script) = &s.script {
-        return script.answer(&send).await;
+        return script.answer(&send, in_flight).await;
     }
     let Send { group, what } = send;
     let now_ms = std::time::SystemTime::now()
@@ -871,40 +946,42 @@ async fn post(inner: &Arc<Inner>, s: &Sender, send: Send) -> Result<(u64, u64), 
             Err(now) => last = now,
         }
     };
-    let raw = crate::features::soundboard::core_call(inner, move |core| match what {
-        What::Quality(setting) => core.call_state_send(
-            &group,
-            u32::from(setting.height),
-            u32::from(setting.fps),
-            seq,
-        ),
-        What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
-        What::Chat { line, text } => core.call_chat_send(&group, &line, text.as_str(), seq),
-    })
-    .await
-    .map_err(|code| Refused::of_core(&code))?;
-    let upload = Value::decode(&raw)
-        .ok()
-        .and_then(|v| upload_of(&v).ok())
-        .ok_or(Refused::Never)?;
+    // Built again once per cause a join outran ([`call_send`]): a line just after a join is delivered, not failed.
+    let build = move || {
+        let what = what.clone();
+        move |core: &mut dilla_core::client::ClientCore| match what {
+            What::Quality(setting) => core.call_state_send(
+                &group,
+                u32::from(setting.height),
+                u32::from(setting.fps),
+                seq,
+            ),
+            What::Watching(streams) => core.call_watching_send(&group, &streams, seq),
+            What::Chat { line, text } => core.call_chat_send(&group, &line, text.as_str(), seq),
+        }
+    };
     let answer = ENDS_WITH_CALLER
-        .scope((), inner.engine().post_uploads(vec![upload]))
-        .await
-        .pop();
+        .scope((), call_send::send(inner, group, Some(in_flight), build))
+        .await;
     match answer {
         // `[seq, franking_tag, recv_ts]` (protocol/02).
-        Some(Ok(body)) => Value::decode(&body)
+        Ok(body) => Value::decode(&body)
             .ok()
             .and_then(|v| {
                 let a = v.as_array()?;
                 Some((a.first()?.as_uint()?, a.get(2)?.as_uint()?))
             })
             .ok_or(Refused::Lost),
-        Some(Err(e)) => {
-            log::debug!("calls: a call state was not taken ({})", e.code);
-            Err(Refused::of_answer(e.status, &e.code, e.retry_after_ms))
+        Err(SendError::Core(code)) => Err(Refused::of_core(&code)),
+        Err(SendError::Undecodable) => Err(Refused::Never),
+        Err(SendError::Api(e)) => {
+            log::debug!(
+                "calls: a call state was not taken ({})",
+                call_send::api_code(&e.code)
+            );
+            Err(Refused::of_refusal(&e))
         }
-        None => Err(Refused::Lost),
+        Err(SendError::Left) => Err(Refused::Left),
     }
 }
 
@@ -1625,10 +1702,27 @@ mod tests {
         for (lost, code) in [(0, "E_OUTCOME_UNKNOWN"), (500, ""), (503, "")] {
             assert_eq!(Refused::of_answer(lost, code, None), Lost);
         }
-        for soon in ["E_CORE_STATE", "E_DEVICE_UNLISTED"] {
+        for soon in ["E_CORE_STATE", "E_DEVICE_UNLISTED", "E_DEVICE_LIST_STALE"] {
             assert_eq!(Refused::of_core(soon), NotNow, "{soon}");
         }
         assert_eq!(Refused::of_core("E_UMK_CHANGED"), Never);
+        // A send sealed for the epoch before a join (the one rebuild's catch-up did not pass it): the next try is
+        // sealed anew, so a line is not failed for good. Any other 422 rule is.
+        let epoch = crate::sync::api::ApiError {
+            extra: vec![Value::Text("epoch".into())],
+            ..crate::sync::api::ApiError::local(422, "E_COMMIT_INVALID", "")
+        };
+        assert_eq!(Refused::of_refusal(&epoch), NotNow);
+        let rule = crate::sync::api::ApiError {
+            extra: vec![Value::Text("content_type".into())],
+            ..crate::sync::api::ApiError::local(422, "E_COMMIT_INVALID", "")
+        };
+        assert_eq!(Refused::of_refusal(&rule), Never);
+        let limited = crate::sync::api::ApiError {
+            retry_after_ms: Some(1_700),
+            ..crate::sync::api::ApiError::local(429, "E_RATE_LIMITED", "")
+        };
+        assert_eq!(Refused::of_refusal(&limited), Limited(wait));
     }
 
     /// The timeout is asked about when it ends by the instance's clock, and at least once a minute: it may be lifted.
@@ -1697,11 +1791,21 @@ mod tests {
     pub(super) struct Script {
         posted: Arc<Mutex<Vec<(u8, Instant)>>>,
         answers: Arc<dyn Fn(u8, usize) -> Answer + std::marker::Send + Sync>,
+        /// Every send hangs before its upload is out (a rebuild's read of the leaves or of the group that never ends).
+        unposted: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Script {
         /// A quality is line 0 here, a watched set line 100.
-        pub(super) async fn answer(&self, send: &Send) -> Result<(u64, u64), Refused> {
+        pub(super) async fn answer(
+            &self,
+            send: &Send,
+            in_flight: &std::sync::atomic::AtomicBool,
+        ) -> Result<(u64, u64), Refused> {
+            if self.unposted.load(std::sync::atomic::Ordering::Relaxed) {
+                return std::future::pending().await;
+            }
+            in_flight.store(true, std::sync::atomic::Ordering::Release);
             let line = match &send.what {
                 What::Quality(_) => 0,
                 What::Watching(_) => 100,
@@ -1752,6 +1856,7 @@ mod tests {
             let script = Script {
                 posted: Arc::default(),
                 answers: Arc::new(answers),
+                unposted: Arc::default(),
             };
             let sender = Arc::new(Sender {
                 pacer: Mutex::new(Pacer::default()),
@@ -1768,6 +1873,13 @@ mod tests {
                 _inner: inner,
                 _dir: dir,
             }
+        }
+
+        /// From now on every send hangs before its upload is out.
+        fn script_unposted(&self) {
+            self.script
+                .unposted
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
         /// Each line posted `at` seconds after the start and what became of the lines, `secs` after the start.
@@ -1867,6 +1979,11 @@ mod tests {
             let line = l.state.borrow().voice.chat.lines[0].clone();
             assert_eq!(line.may_have_gone, may, "{answer:?}");
         }
+        // M1: given up on before its upload was out, it cannot have arrived.
+        let l = Loop::start(writing(GROUP, &[1]), |_, _| None);
+        l.script_unposted();
+        assert_eq!(l.at(30.1).await.1, [(1, Failed)]);
+        assert!(!l.state.borrow().voice.chat.lines[0].may_have_gone);
         // Refused at the second try: the first may have arrived.
         let l = Loop::start(writing(GROUP, &[1]), |_, n| {
             Some(Err(if n == 1 {
@@ -1919,6 +2036,30 @@ mod tests {
         let (posted, lines) = l.at(10.0).await;
         assert_eq!(lines, [(1, Sent), (2, Sent)], "{posted:?}");
         assert!(posted.iter().filter(|p| p.0 == 0).count() > 1, "{posted:?}");
+    }
+
+    /// Review I-B: a quality that is not taken now, again and again (a joiner's leaf that stays pending), is tried at
+    /// doubling waits, not every second: each try reads the group's leaves again. A line still goes at once.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_backs_off_a_quality_that_is_never_taken_now() {
+        let l = Loop::sharing(writing(GROUP, &[]), Some(q(720, 30)), |_, _| {
+            Some(Err(Refused::NotNow))
+        });
+        let (posted, _) = l.at(60.0).await;
+        let tries: Vec<u64> = posted.iter().filter(|p| p.0 == 0).map(|p| p.1).collect();
+        assert!(tries.len() <= 7, "{tries:?}");
+        assert!(tries.len() >= 4, "{tries:?}");
+        let l = Loop::sharing(writing(GROUP, &[1]), Some(q(720, 30)), |line, n| {
+            Some(if line == 0 {
+                Err(Refused::NotNow)
+            } else {
+                Ok((n as u64, 1))
+            })
+        });
+        let (posted, lines) = l.at(40.0).await;
+        assert_eq!(lines, [(1, Sent)], "{posted:?}");
+        let line_at = posted.iter().find(|p| p.0 == 1).map(|p| p.1);
+        assert!(line_at.is_some_and(|at| at <= 2), "{posted:?}");
     }
 
     #[tokio::test(start_paused = true)]

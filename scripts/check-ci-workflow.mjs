@@ -2896,7 +2896,7 @@ export const GPUI_WIN_SUBJECTS_RUN = [
 ].join('\n');
 export const STORE_SUBMIT_CHECKOUT = {
   'persist-credentials': false,
-  'sparse-checkout': '.nvmrc\nscripts/msstore-submit.mjs\nscripts/msstore-auth.mjs\nscripts/store-identity.mjs\nclients/desktop/packaging/windows/store-identity.json\n',
+  'sparse-checkout': '.nvmrc\nscripts/msstore-submit.mjs\nscripts/msstore-auth.mjs\nscripts/store-identity.mjs\nclients/desktop/packaging/windows/store-identity.json\ndocs/releases/desktop/*.md\n',
   'sparse-checkout-cone-mode': false,
 };
 export const STORE_SUBMIT_ENV_JOB = { VERSION: '${{ needs.gate.outputs.version }}', STORE_LISTED: '${{ needs.build-win.outputs.listed }}' };

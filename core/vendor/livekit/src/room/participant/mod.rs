@@ -445,26 +445,23 @@ pub(super) fn add_publication(
     let mut tracks = inner.track_publications.write();
     tracks.insert(publication.sid(), publication.clone());
 
+    // DILLA PATCH: the SFU is told this publication's mute in the order of the presses. Upstream
+    // spawned one task per mute or unmute, each sending the value of its own press: two presses in
+    // quick succession ran as two tasks at once, and the later could reach the SFU first, leaving
+    // the SFU muted behind a track the person had unmuted (nobody heard them), or the other way
+    // round. Each task now waits for its turn (`turn`, one per publication) and sends the mute as
+    // it is then, so the last message the SFU gets is the track's state after the last press.
+    let turn = Arc::new(tokio::sync::Mutex::new(()));
+
     publication.on_muted({
         let events = inner.events.clone();
         let participant = participant.clone();
         let rtc_engine = inner.rtc_engine.clone();
+        let turn = turn.clone();
         move |publication| {
             if let Some(cb) = events.track_muted.lock().as_ref() {
                 if !publication.is_remote() {
-                    let rtc_engine = rtc_engine.clone();
-                    let publication_cloned = publication.clone();
-                    tokio::spawn(async move {
-                        let engine_request = rtc_engine
-                            .mute_track(proto::MuteTrackRequest {
-                                sid: publication_cloned.sid().to_string(),
-                                muted: true,
-                            })
-                            .await;
-                        if let Err(e) = engine_request {
-                            log::error!("could not mute track: {e:?}");
-                        }
-                    });
+                    tell_mute(turn.clone(), rtc_engine.clone(), publication.clone());
                 }
                 cb(participant.clone(), publication);
             }
@@ -478,19 +475,7 @@ pub(super) fn add_publication(
         move |publication| {
             if let Some(cb) = events.track_unmuted.lock().as_ref() {
                 if !publication.is_remote() {
-                    let rtc_engine = rtc_engine.clone();
-                    let publication_cloned = publication.clone();
-                    tokio::spawn(async move {
-                        let engine_request = rtc_engine
-                            .mute_track(proto::MuteTrackRequest {
-                                sid: publication_cloned.sid().to_string(),
-                                muted: false,
-                            })
-                            .await;
-                        if let Err(e) = engine_request {
-                            log::error!("could not unmute track: {e:?}");
-                        }
-                    });
+                    tell_mute(turn.clone(), rtc_engine.clone(), publication.clone());
                 }
                 cb(participant.clone(), publication);
             }
@@ -500,4 +485,25 @@ pub(super) fn add_publication(
 
     // Update encryption status after adding publication
     update_encryption_status(inner, participant);
+}
+
+/// DILLA PATCH (see `add_publication`): tells the SFU the local `publication`'s mute as it is when
+/// this press's turn comes. A turn is taken by one task at a time, and each sends before it gives
+/// the turn back, so the SFU gets the messages in the order of the turns; the last turn starts after
+/// the last press, and reads the state that press left.
+fn tell_mute(
+    turn: Arc<tokio::sync::Mutex<()>>,
+    rtc_engine: Arc<RtcEngine>,
+    publication: TrackPublication,
+) {
+    tokio::spawn(async move {
+        let _turn = turn.lock().await;
+        let muted = publication.is_muted();
+        let engine_request = rtc_engine
+            .mute_track(proto::MuteTrackRequest { sid: publication.sid().to_string(), muted })
+            .await;
+        if let Err(e) = engine_request {
+            log::error!("could not send the track's mute: {e:?}");
+        }
+    });
 }

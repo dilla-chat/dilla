@@ -453,7 +453,7 @@ reason = "walkdir 2.5.1 comes from criterion, globwalk, ignore, jni, minicov, no
 
 [[bans.skip]]
 crate = "windows-sys@0.61.2"
-reason = "windows-sys 0.61.2 comes from tokio, mio, rustix, socket2, tempfile, zbus, tray-icon, muda and others, and dilla-desktop's own Windows calls (paired with windows 0.62 and the gpui-pre-windows stack); async-io, async-signal and polling require 0.101.0. Collapses as those move to 0.101."
+reason = "windows-sys 0.61.2 comes from tokio, mio, rustix, socket2, tempfile, zbus, tray-icon, muda and others; async-io, async-signal, polling and dilla-desktop's own Windows calls use 0.101.0. Collapses as those move to 0.101."
 
 [[bans.skip]]
 crate = "windows-link@0.2.1"

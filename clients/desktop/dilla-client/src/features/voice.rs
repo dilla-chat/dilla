@@ -202,6 +202,18 @@ impl Default for Runtime {
 
 type Registry = Mutex<Vec<(Weak<Inner>, Arc<Mutex<Runtime>>)>>;
 
+/// The join this device's voice area is in now: bumped by every join and leave, so a task of an older one can tell
+/// ([`crate::features::call_send`]: an old press never lands in a rejoined call of the same group).
+pub(crate) fn join_generation(inner: &Arc<Inner>) -> u64 {
+    lock(&runtime(inner)).generation
+}
+
+/// A leave and a rejoin of the same call, as [`join_generation`] sees them (a test of a send that outlives its join).
+#[cfg(test)]
+pub(crate) fn leave_and_rejoin_for_test(inner: &Arc<Inner>) {
+    lock(&runtime(inner)).generation += 2;
+}
+
 /// The area's runtime for `inner`'s client (created on first use; entries of stopped clients are dropped).
 fn runtime(inner: &Arc<Inner>) -> Arc<Mutex<Runtime>> {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -1153,17 +1165,22 @@ impl Voice {
                         let code = e.code.clone();
                         this.inner
                             .publish(move |s| hold_call(s, live.group_id, code, None));
-                        let _ = tokio::time::timeout(
-                            crate::calls::session::WAIT_LIST,
-                            this.inner.engine().refresh_group_trust(live.group_id),
-                        )
-                        .await;
+                        let read =
+                            crate::features::call_send::refresh_leaves(&this.inner, live.group_id)
+                                .await;
                         if this.inner.engine().stopped()
                             || lock(&this.rt()).generation != generation
                         {
                             continue;
                         }
-                        this.calls.media_epoch(&live.group_id)
+                        match this.calls.media_epoch(&live.group_id) {
+                            // The lists could not be read again (or not in time): a verdict now is the cached list's,
+                            // which may predate the device. It is no reason to leave: the call stays held, its keys
+                            // dropped, and the next poll asks again (the shared read holds a failed list back for
+                            // `WAIT_LIST`, so it is not read at every poll).
+                            Err(e) if !read && is_leaf_verdict(&e.code) => continue,
+                            judged => judged,
+                        }
                     }
                     other => other,
                 };

@@ -149,10 +149,10 @@ raw-window-handle = "0.6"
 # System_SystemInformation. The Windows Store plan Task 2 (native/packaging.rs: GetCurrentPackageFullName, whether the
 # process runs in the MSIX) adds Storage_Packaging_Appx.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # The Windows Store plan Task 2: the packaged copy's WinRT calls, the StartupTask (native/autostart.rs: the login start)
-# and the activation kind (native/packaging.rs: a StartupTask launch starts hidden). 0.62 is the release that pairs with
-# windows-sys 0.61; already in the lock.
+# and the activation kind (native/packaging.rs: a StartupTask launch starts hidden). 0.62 is the line gpui-pre-windows,
+# cpal and accesskit_windows still pin, so it stays here until they move (0.101 would be a second copy); already in the lock.
 windows = { version = "0.62.2", features = ["ApplicationModel", "ApplicationModel_Activation", "Foundation"] }
 
 # The video player's parity shots run in their own `main` on the main thread (GPUI's macOS platform requires it).
