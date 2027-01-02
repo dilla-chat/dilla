@@ -7,13 +7,12 @@ import org.junit.Test
 class JoinAskTest {
     private val waiting = WaitingJoin()
     private val granted = mutableSetOf<String>()
-    private val refusals = object : Refusals { override var refused = emptySet<String>() }
     private val asked = mutableListOf<List<String>>()
     private val went = mutableListOf<String>()
-    private fun activity(name: String) = JoinAsk(waiting, listOf("microphone", "notifications"), { it in granted }, refusals, { asked += it }, { channel, answer -> went += "$name $channel"; answer(null) })
+    private fun activity(name: String) = JoinAsk(waiting, { listOf("microphone", "notifications").filterNot { it in granted } }, { asked += it }, { channel, answer -> went += "$name $channel"; answer(null) })
     private fun JoinAsk.answered(vararg allowed: Pair<String, Boolean>) {
         granted += allowed.filter { it.second }.map { it.first }
-        answered(mapOf(*allowed))
+        answered()
     }
 
     @Test fun theActivityMadeAnewTakesUpTheWaitingJoin() {
@@ -43,26 +42,23 @@ class JoinAskTest {
         assertEquals(listOf("one lounge"), went)
     }
 
-    @Test fun whatWasRefusedIsNotAskedAgain() {
+    /**
+     * Closed without a choice, or denied once: the next Join asks again. After two real denials Android itself answers the request at once with no
+     * dialog, so the app keeps no count of its own; the room's banner leads to the system's settings.
+     */
+    @Test fun whatIsNotGrantedIsAskedForAtTheNextJoin() {
         val activity = activity("one")
         activity.join("lounge") {}
-        activity.answered("microphone" to true, "notifications" to false)
+        activity.answered("microphone" to false, "notifications" to false)
         activity.join("harbour") {}
-        assertEquals(1, asked.size)
+        assertEquals(listOf(listOf("microphone", "notifications"), listOf("microphone", "notifications")), asked)
+        activity.answered("microphone" to false, "notifications" to false)
         assertEquals(listOf("one lounge", "one harbour"), went)
     }
 
-    @Test fun aRefusalAnsweredToANewProcessIsKeptToo() {
-        activity("one").answered("microphone" to false)
-        activity("one").join("lounge") {}
-        assertEquals(listOf(listOf("notifications")), asked)
-    }
-
     @Test fun aGrantForThisTimeOnlyIsAskedForAgainOnceGone() {
-        refusals.refused = setOf("microphone")
         granted += listOf("microphone", "notifications")
         activity("one").join("lounge") {}
-        // Allowed in the settings meanwhile, and then "ask every time": the system expects the question.
         granted -= "microphone"
         activity("one").join("harbour") {}
         assertEquals(listOf(listOf("microphone")), asked)
