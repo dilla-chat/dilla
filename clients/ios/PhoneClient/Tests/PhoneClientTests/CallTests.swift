@@ -27,6 +27,7 @@ import Testing
       calls = CallKitController(route: route, system: system, audio: audio, line: line, life: life, microphone: { microphone })
       audio.proximity = { [unowned self] in proximity.append($0) }
       calls.note = { [unowned self] in notes.append($0) }
+      calls.muteActionBound = 600
       system.controller = calls
     }
 
@@ -824,8 +825,13 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   func voiceJoin(channelId: String, micAllowed: Bool) throws {
     note(.join(channelId, micAllowed: micAllowed))
     if lock.withLock({ scripted }) {
-      // A join asked after a leave of it answers as a cancelled one (the shared cases' note).
-      if lock.withLock({ all.dropLast().contains(.leave) }) { throw EngineError("E_CANCELLED") }
+      // A join asked after a leave of it answers as a cancelled one (the shared cases' note): the same room joined before the leave.
+      let cancelledOne = lock.withLock {
+        let before = all.dropLast()
+        guard let left = before.lastIndex(of: .leave) else { return false }
+        return before[..<left].contains(.join(channelId, micAllowed: micAllowed))
+      }
+      if cancelledOne { throw EngineError("E_CANCELLED") }
       let mine = DispatchSemaphore(value: 0)
       lock.withLock { waiting.append(mine) }
       // The bound is the test's own failure: a case that never answers a join.

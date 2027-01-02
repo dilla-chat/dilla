@@ -245,6 +245,8 @@ extension SessionTests {
       self.line = line
       calls = CallKitController(
         route: .callKit, system: system, audio: AudioSessionController(port: FakePort()), line: line, life: session, microphone: { true })
+      // The tests hold CallKit's actions as long as they need; the bound's own test makes it fire at once.
+      calls.muteActionBound = 600
       system.controller = calls
       session.phoneCall = calls
     }
@@ -411,6 +413,18 @@ extension SessionTests {
     #expect(!v.engine.voiceSent.contains(.deafen(true)), "the deafen went before the mute it follows: \(v.engine.voiceSent)")
     trip.open()
     try await until("both, in order") { v.engine.voiceSent.suffix(2) == [.mute(true), .deafen(true)] }
+  }
+
+  /// A mute whose CallKit action never comes (one equal to what the lock screen shows, say): after a while it counts as taken, so the
+  /// presses after it still reach the engine (the re-review's M1).
+  @Test func aMuteCallKitNeverPerformsHoldsNoPressBack() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    v.calls.later = { _ in }
+    v.system.mutesPerformLater = Gate()
+    session.room?.send(.mic)
+    session.room?.send(.deafen)
+    try await until("the deafen reached the engine") { v.engine.voiceSent.contains(.deafen(true)) && v.engine.dock?.deafened == true }
   }
 
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.

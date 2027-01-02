@@ -79,6 +79,32 @@ import Testing
     #expect(micOpen == (end["micOpen"] as? Bool ?? false), "micOpen: \(said)")
   }
 
+  /// A first join the engine takes up after its leave goes through, and is left again, while the next call is already held: that
+  /// call's hold is told again after the leave, as the engine ends a hold with the call it is in (the re-review's M3).
+  @Test func aLateFirstJoinsLeaveKeepsTheNextCallsHold() async throws {
+    let w = CallTests.World()
+    w.voice.scripted = true
+    w.voice.leaveCancelsJoins = false
+    let (first, next) = (String(repeating: "a", count: 32), String(repeating: "b", count: 32))
+    await w.calls.join(channelId: first)
+    w.calls.didActivate()
+    try await until("first", "the join asked") { w.voice.joinsUnderWay > 0 }
+    await w.calls.leave()
+    try await until("first", "the call ended") { !w.calls.isLive }
+    await w.calls.join(channelId: next)
+    w.calls.didActivate()
+    w.audio.interruption(began: true)
+    try await until("next", "its hold told") { w.voice.said.filter { $0 == .interrupted(true) }.count == 1 }
+    w.voice.answer(ok: true)
+    try await until("first", "left again") { w.voice.said.filter { $0 == .leave }.count == 2 }
+    try await until("next", "its join asked") { w.voice.joinsUnderWay > 0 }
+    let said = w.voice.said
+    let left = try #require(said.lastIndex(of: .leave)), joined = try #require(said.lastIndex(of: .join(next, micAllowed: true)))
+    #expect(left < joined && said[left...].contains(.interrupted(true)), "\(said)")
+    w.voice.answer(ok: true)
+    await w.settled()
+  }
+
   /// Lets what the event started run, up to a join that waits for its answer.
   private func quiet(_ w: CallTests.World, _ at: String) async throws {
     var done = false

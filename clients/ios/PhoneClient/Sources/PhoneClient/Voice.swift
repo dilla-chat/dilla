@@ -422,7 +422,15 @@ extension CallKitController: PhoneCall {}
         try await system.request(.mute(call.id, on))
         // Taken: its action may still be on its way (CallKit's round trip). The engine hears it before this returns.
         if mutesOnTheirWay.contains(where: { $0.number == mine }), self.call?.id == call.id {
+          // Bounded: CallKit may never deliver an action (one equal to what it shows); the presses after this one still go.
+          let bound = Task { [weak self] in
+            guard let bound = self?.muteActionBound else { return }
+            await self?.later(bound)
+            guard !Task.isCancelled else { return }
+            self?.tookMute(mine)
+          }
           await withCheckedContinuation { waitingForMutes.append((mine, $0)) }
+          bound.cancel()
         }
       } catch {
         tookMute(mine)
@@ -474,6 +482,8 @@ extension CallKitController: PhoneCall {}
 
   /// Seconds before a refused unmute is asked once more.
   static let retryAfter = 2.0
+  /// Seconds the app's mute waits for CallKit's action before it counts as taken (a test holding the action longer raises it).
+  public var muteActionBound = 3.0
 
   /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
   public func leave() async {
@@ -628,7 +638,13 @@ extension CallKitController: PhoneCall {}
       // up after the leave (its ticket is its own) is left again, awaited, so what follows finds it left.
       guard let self else { return }
       guard live(), self.call != nil else {
-        if done { _ = await self.line.sendNow { try $0.voiceLeave() }.value }
+        guard done else { return }
+        _ = await self.line.sendNow { try $0.voiceLeave() }.value
+        // The hold the next call told is that call's: the leave ended it with this one, so it is told again (as after a late move).
+        if let next = self.call, next.id != id, next.joining || next.joined {
+          let held = !next.pauses.isEmpty
+          _ = await self.line.sendNow { try $0.voiceInterrupted(on: held) }.value
+        }
         return
       }
       guard done else {
