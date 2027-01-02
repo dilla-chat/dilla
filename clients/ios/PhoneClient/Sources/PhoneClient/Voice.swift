@@ -188,9 +188,10 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
 
   /// An `AVAudioSession.routeChangeNotification`. A headset put in is the person's choice over the speaker; a headset taken out
   /// leaves the sound where the system puts it. Only the system's own reset drops the speaker the person picked: a way picked
-  /// outside the sheet is theirs too, and stays.
+  /// outside the sheet (Control Center, the system's picker) is theirs too, and stays, the speaker or not, over later resets.
   public func routeChanged(_ why: RouteChange = .other) {
     if why == .newDevice { speaker = false }
+    if why == .other { speaker = live && port.routeIsSpeaker }
     if why == .reset { keepSpeaker() }
     sense()
     routesChanged()

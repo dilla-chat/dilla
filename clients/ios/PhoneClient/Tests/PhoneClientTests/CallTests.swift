@@ -358,6 +358,24 @@ import Testing
     #expect(w.port.speakerAsked.isEmpty, "the person's own pick stands")
   }
 
+  /// A pick outside the sheet away from the speaker is the person's for good: the next activation or system reset does not put the
+  /// speaker back (the re-review's M-c). One back onto the speaker from there is kept in turn.
+  @Test func aPickOutsideTheSheetIsKeptOverTheSystemsChanges() async throws {
+    let w = World()
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.other)
+    w.calls.didActivate()
+    w.audio.routeChanged(.reset)
+    #expect(w.port.speakerAsked.isEmpty, "Control Center's pick stands")
+    w.port.onSpeaker = true
+    w.audio.routeChanged(.other)
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.reset)
+    #expect(w.port.speakerAsked == [true], "the speaker picked there is kept")
+  }
+
   @Test func anotherOutputChosenOrTheCallsEndForgetsTheSpeaker() async throws {
     let w = World()
     await w.running()
