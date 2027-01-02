@@ -333,14 +333,22 @@ extension CallKitController: PhoneCall {}
       guard current.joined || current.joining else { return }
       let micAllowed = current.micAllowed
       // A move waits behind the join and the moves before it: it is left out once its call is over or ending, so the engine is never
-      // sent into a room without the system's call. One that reached the engine all the same is left again.
+      // sent into a room without the system's call. One that reached the engine all the same is left again, whatever call came
+      // since, and before anything asked after it runs (the next call's join waits for this): a leave can land before the engine
+      // begins the move, and the move then ends in the room.
       let live: @MainActor @Sendable () -> Bool = { [weak self] in self?.call.map { $0.id == current.id && !$0.ending } ?? false }
       line.send(
         { try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) },
         then: { [weak self] done in
           guard let self else { return }
           guard live() else {
-            if done, self.call == nil || self.call?.id == current.id { self.line.sendNow { try $0.voiceLeave() } }
+            guard done else { return }
+            _ = await self.line.sendNow { try $0.voiceLeave() }.value
+            // The hold the next call told is that call's: a leave between ends it with the call the engine was in, so it is told again.
+            if let next = self.call, next.id != current.id, next.joining || next.joined {
+              let held = !next.pauses.isEmpty
+              _ = await self.line.sendNow { try $0.voiceInterrupted(on: held) }.value
+            }
             return
           }
           guard !done else { return }
@@ -366,6 +374,8 @@ extension CallKitController: PhoneCall {}
     case .callKit:
       do { try await system.request(.start(id)) } catch {
         note(.startRefused)
+        // Whatever the engine was left in before (a move it finished late) goes with the call that did not start.
+        _ = await line.sendNow { try $0.voiceLeave() }.value
         await finish(failed: true, report: false)
       }
     case .inApp:

@@ -255,6 +255,53 @@ import Testing
     #expect(said[moved...].contains(.leave) && said.last == .leave && said.filter { $0 == .leave }.count == 2, "\(said)")
   }
 
+  /// A move the engine began just before the leave, and that it finishes after it, while the next call's start waits and is then
+  /// refused: the engine ends outside every room (the re-review's I1).
+  @Test func aLateMoveIsLeftWithTheNextCallOnItsWay() async throws {
+    let w = World()
+    let (moved, next) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.running()
+    w.voice.holdsJoin(of: moved)
+    await w.calls.join(channelId: moved)
+    while !w.voice.said.contains(.join(moved, micAllowed: true)) { await Task.yield() }
+    await w.calls.leave()
+    while w.calls.isLive { await Task.yield() }
+    let gate = Gate()
+    (w.system.startsWait, w.system.refusesStarts) = (gate, true)
+    let starting = Task { await w.calls.join(channelId: next) }
+    while gate.waiters == 0 { await Task.yield() }
+    w.voice.releaseJoin()
+    await w.line.settled()
+    gate.open()
+    await starting.value
+    await w.settled()
+    #expect(w.voice.inRoomNow == nil, "\(w.voice.said)")
+    #expect(!w.calls.isLive)
+  }
+
+  /// The same, with the next call joining held: the late move's leave ends the hold with the room it ends, so the next call's hold
+  /// is told again before its join.
+  @Test func aLateMovesLeaveKeepsTheNextCallsHold() async throws {
+    let w = World()
+    let (moved, next) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.running()
+    w.voice.holdsJoin(of: moved)
+    await w.calls.join(channelId: moved)
+    while !w.voice.said.contains(.join(moved, micAllowed: true)) { await Task.yield() }
+    await w.calls.leave()
+    while w.calls.isLive { await Task.yield() }
+    await w.calls.join(channelId: next)
+    w.calls.didActivate()
+    w.audio.interruption(began: true)
+    while !w.voice.said.contains(.interrupted(true)) { await Task.yield() }
+    w.voice.releaseJoin()
+    await w.settled()
+    let said = w.voice.said
+    let left = try #require(said.lastIndex(of: .leave)), joined = try #require(said.lastIndex(of: .join(next, micAllowed: true)))
+    #expect(left < joined && said[left..<joined].contains(.interrupted(true)), "\(said)")
+    #expect(w.voice.inRoomNow == next)
+  }
+
   /// Another room pressed while the microphone is being asked for: the call goes there.
   @Test func anotherRoomWhileTheMicrophoneIsAskedGoesThere() async throws {
     let gate = Gate()
@@ -434,14 +481,14 @@ import Testing
     #expect(w.proximity.last == false)
   }
 
-  /// A start the system refuses ends the call at once: the engine was never asked.
+  /// A start the system refuses ends the call at once: the engine is asked nothing but to leave what it may still be in.
   @Test func aRefusedStartEndsTheCall() async throws {
     let w = World()
     w.system.refuses = true
     await w.calls.join(channelId: channel)
     await w.settled()
     #expect(!w.calls.isLive && w.life.started == 1 && w.life.ended == 1)
-    #expect(w.voice.said.isEmpty)
+    #expect(w.voice.said == [.leave])
     #expect(w.notes.contains(.startRefused))
   }
 
@@ -708,9 +755,25 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var joinEndedByALeave: Bool { lock.withLock { flags.endedByLeave } }
 
   private func note(_ s: Said) { lock.withLock { all.append(s) } }
+  /// The room the engine is in now: a join that went through puts it there, a leave takes it out.
+  var inRoomNow: String? { lock.withLock { inRoom } }
+  private var inRoom: String?
+  /// A join to this room holds until `releaseJoin`, and a leave meanwhile does not end it: as one the engine began on a ticket of its
+  /// own, after the leave.
+  private var heldRoom: String?
+  private let joinReleased = DispatchSemaphore(value: 0)
+  func holdsJoin(of channelId: String) { lock.withLock { heldRoom = channelId } }
+  func releaseJoin() { joinReleased.signal() }
+
   func voiceJoin(channelId: String, micAllowed: Bool) throws {
     note(.join(channelId, micAllowed: micAllowed))
     if refusesJoin { throw EngineError("E_NETWORK") }
+    if lock.withLock({ heldRoom == channelId }) {
+      _ = joinReleased.wait(timeout: .now() + 5)
+      lock.withLock { inRoom = channelId }
+      return
+    }
+    defer { lock.withLock { inRoom = channelId } }
     if joinSucceedsAsALeaveComes {
       _ = left.wait(timeout: .now() + 5)
       joinAnswered.signal()
@@ -726,6 +789,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   }
   func voiceLeave() throws {
     note(.leave)
+    lock.withLock { inRoom = nil }
     left.signal()
     if joinSucceedsAsALeaveComes { _ = joinAnswered.wait(timeout: .now() + 5) }
     if muteRefusedAsALeaveComes { _ = muteAsked.wait(timeout: .now() + 0.5) }
@@ -773,8 +837,16 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var holdsMutes = false
   var held: [CallAction] = []
 
+  /// Starts wait here until it opens, and are then refused where `refusesStarts`.
+  var startsWait: Gate?
+  var refusesStarts = false
+
   func request(_ action: CallAction) async throws {
     requests.append(action)
+    if case .start = action, let startsWait {
+      await startsWait.wait()
+      if refusesStarts { throw CocoaError(.featureUnsupported) }
+    }
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
     if refusesMutes, case .mute = action { throw CocoaError(.featureUnsupported) }
