@@ -14,6 +14,8 @@ class FakeVoice : VoiceCalls {
     @Volatile var joinGate = CountDownLatch(0)
     @Volatile var joinFails: String? = null
     @Volatile var muteFails: String? = null
+    /** A join ends in the engine's panic, as the bindings throw it. */
+    @Volatile var joinPanics = false
     /** Whether the microphone is open at the media: a join that went through with the microphone allowed, not muted, not held. */
     @Volatile var microphoneOpen = false
         private set
@@ -58,6 +60,7 @@ class FakeVoice : VoiceCalls {
         joining = true
         try { joinGate.await(10, TimeUnit.SECONDS); gate?.tryAcquire(10, TimeUnit.SECONDS) } finally { joining = false; answers += 1 }
         if (cancelled) throw EngineException("E_CANCELLED")
+        if (joinPanics) throw IllegalStateException("panic")
         // A failed join's call is over in the engine, its hold with it.
         joinFails?.let { inCall = false; engineHeld = false; beforeJoinAnswers?.invoke(); throw EngineException(it) }
         beforeJoinAnswers?.invoke()
@@ -124,6 +127,8 @@ class FakeSystem : CallSystem {
     @Volatile var call: UUID? = null
         private set
     val starts get() = told.count { it.startsWith("start") }
+    /** Runs as the system is told that a call ended. */
+    var beforeEnded: (() -> Unit)? = null
     val ends get() = told.count { it.startsWith("ended") }
 
     override suspend fun start(call: UUID, micAllowed: Boolean) {
@@ -146,6 +151,7 @@ class FakeSystem : CallSystem {
 
     override fun ended(call: UUID, failed: Boolean, report: Boolean) {
         told += "ended failed=$failed report=$report"
+        beforeEnded?.invoke()
         serviceRunning = false
         notificationShown = false
     }

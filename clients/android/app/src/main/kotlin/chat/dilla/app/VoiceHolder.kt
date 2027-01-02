@@ -38,8 +38,8 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
     /** Counts the calls that started and ended: the pages read anew. */
     override val changes: StateFlow<Long> = count
     override val isLive: Boolean get() = controller.isLive
-    /** The room as the engine had it when a call was seen to be over: the pages keep what ended where no page read it. */
-    var ended: (RoomView?) -> Unit = {}
+    /** A call was seen to be over: the pages keep what ended where no page read it, by reading the room with what is handed here. */
+    var ended: suspend (read: () -> RoomView?) -> Unit = {}
 
     val system = AndroidCallSystem(context)
     val controller: CallController = CallController(system, VoiceLine(scope, calls, urgent) { held }, object : CallLife {
@@ -128,7 +128,7 @@ class VoiceHolder(context: Context, private val session: Session) : CallControls
         val voice = held ?: return
         scope.launch {
             val view = withContext(Dispatchers.IO) { try { voice.callView() } catch (stopped: EngineException) { null } }
-            if (view?.ended == true) ended(withContext(Dispatchers.IO) { try { voice.voiceRoom() } catch (stopped: EngineException) { null } })
+            if (view?.ended == true) ended { try { voice.voiceRoom() } catch (stopped: EngineException) { null } }
             controller.roomChanged(joined, view)
         }
     }

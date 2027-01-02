@@ -169,7 +169,7 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
             // A hold ends with the engine's call it was told in: a held call leaves first, so that the hold told now is the next one's.
             if (current.wants(channelId) && current.holdNow.get()) {
                 // E_LEAVE_UNACKNOWLEDGED: the media ended all the same, and the move goes on.
-                try { it.voiceLeave() } catch (unanswered: EngineException) { }
+                runCatching { it.voiceLeave() }
                 synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
             }
             joinEngine(it, current, channelId, micAllowed)
@@ -189,10 +189,10 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         if (!current.wants(channelId)) return
         try {
             voice.voiceJoin(channelId, micAllowed)
-        } catch (refused: EngineException) {
-            // A refusal can leave an earlier room's call running, its microphone allowed, and the system's call is about to end:
+        } catch (refused: Exception) {
+            // Any way it fails, the engine's panic too (a RuntimeException). A refusal can leave an earlier room's call running, its microphone allowed, and the system's call is about to end:
             // it is left here, before anything else is asked. A call already left needs no second leave.
-            if (!current.over.get()) try { voice.voiceLeave() } catch (unanswered: EngineException) { }
+            if (!current.over.get()) runCatching { voice.voiceLeave() }
             throw refused
         }
         if (current.over.get()) voice.voiceLeave()

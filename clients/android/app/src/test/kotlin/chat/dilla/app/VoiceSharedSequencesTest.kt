@@ -54,7 +54,7 @@ class VoiceSharedSequencesTest {
                 val room = step["room"] as Map<*, *>?
                 if (room != null) {
                     val view = DockView(MicView.valueOf(room["mic"] as String? ?: "On"), room["deafened"] == true, room["deafenedByModerator"] == true)
-                    desk.seen(RoomView(ROOMS.getValue("a"), "Lounge", "Midgard Crew", CallPhase.Live, true, emptyList(), null, view, null, null, false), drawn, desk.answered)
+                    desk.seen(desk.read { RoomView(ROOMS.getValue("a"), "Lounge", "Midgard Crew", CallPhase.Live, true, emptyList(), null, view, null, null, false) }, drawn)
                     dock = drawn(view)
                 } else if (step["answered"] == true) {
                     call.unanswered.toList().also { call.unanswered.clear() }.forEach { it() }
@@ -91,6 +91,8 @@ private class Switching(private val name: String) {
     fun run(case: Map<*, *>) = try {
         var mark = 0
         var underWay = false
+        var askedAtEnd = emptyList<String>()
+        system.beforeEnded = { askedAtEnd = voice.asked.toList() }
         for ((at, event) in (case["events"] as List<*>).map { it as Map<*, *> }.withIndex()) {
             val where = "$name, event ${at + 1}"
             when {
@@ -121,6 +123,11 @@ private class Switching(private val name: String) {
         assertEquals("$name: joins $asked", (end["joins"] as List<*>).map { ROOMS.getValue(it as String) }, voice.channels.toList())
         assertEquals("$name: left $asked", end["left"], asked.lastIndexOf("leave") > asked.indexOfLast { it.startsWith("join") })
         assertEquals("$name: live", end["live"], controller.isLive)
+        // A join or move that failed left the engine before the system's call ended.
+        val events = (case["events"] as List<*>).map { it as Map<*, *> }
+        if (events.any { it["answers"] == "fails" } && events.none { "leave" in it } && end["live"] == false) {
+            assertTrue("$name: the system's call ended before the leave $askedAtEnd", askedAtEnd.lastIndexOf("leave") > askedAtEnd.indexOfLast { it.startsWith("join") })
+        }
         assertEquals("$name: held $asked", end["held"], voice.engineHeld)
         assertEquals("$name: microphone $asked", end["micOpen"], voice.microphoneOpen)
     } finally {

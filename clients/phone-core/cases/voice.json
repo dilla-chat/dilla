@@ -119,7 +119,8 @@
       "sequence: switching rooms while the engine is slow. A join under way stays under way until 'answers' (ok, or fails: the engine refuses it, and may leave an earlier room's call running). A join asked after a leave of it answers as a cancelled one.",
       "join: the person presses Join on that room. leave: Leave. hold: the system holds (true) or releases (false) the call, as for a carrier call.",
       "told: by now the engine has been told (hold: voiceInterrupted(true); release: voiceInterrupted(false)), while whatever is under way still is.",
-      "at the end. joins: the rooms the engine was asked to join, in order, and no others. left: the last thing asked of the call is a leave. live: the system's call goes on. held and micOpen: the engine's hold and its microphone."
+      "at the end. joins: the rooms the engine was asked to join, in order, and no others. left: the last thing asked of the call is a leave. live: the system's call goes on. held and micOpen: the engine's hold and its microphone.",
+      "Where a join or move failed and nobody pressed Leave, and the call ends: the engine is asked to leave before the system is told that its call ended."
     ],
     "cases": [
       { "name": "a room pressed during a join, then leave: it is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },

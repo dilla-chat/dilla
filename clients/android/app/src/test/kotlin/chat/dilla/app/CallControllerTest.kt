@@ -358,6 +358,17 @@ class CallControllerTest {
         assertTrue(voice.microphoneOpen)
     }
 
+    @Test fun aJoinThePanickedEngineRefusesLeavesBeforeTheSystemsCallEnds() {
+        joined()
+        var asked = emptyList<String>()
+        system.beforeEnded = { asked = voice.asked.toList() }
+        voice.joinPanics = true
+        onMain { controller.join(OTHER, true) }
+        settle()
+        assertFalse(controller.isLive)
+        assertTrue("$asked", asked.lastIndexOf("leave") > asked.indexOfLast { it.startsWith("join") })
+    }
+
     @Test fun aHoldToldJustAfterAFailedJoinIsNotTheNextCallsHold() {
         voice.joinFails = "E_NETWORK"
         // The join has failed in the engine, and Telecom's hold lands before its answer reaches the controller (still joining).

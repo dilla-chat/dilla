@@ -18,8 +18,10 @@ interface CallControls {
     fun setMuted(on: Boolean, answered: () -> Unit)
     fun setDeafened(on: Boolean, answered: () -> Unit)
     fun leave()
-    /** A hold Telecom left after a phone call is lifted where it can be. */
-    /** [refused]: on the main thread, where the hold stays (another call has the line). */
+    /**
+     * A hold Telecom left after a phone call is lifted where it can be.
+     * [refused]: on the main thread, where the hold stays (another call has the line).
+     */
     fun resume(refused: () -> Unit)
     fun pickOutput(outputId: String)
 }
@@ -37,6 +39,9 @@ data class Tuned(val volume: Int = 100, val mutedForMe: Boolean = false)
  * What the voice pages share and no single page keeps, as long as the process (as the iPhone's Session keeps it): the dock as the person's presses
  * leave it, the call that was lost out of sight, the room that was left. Used from the main thread alone.
  */
+/** The room as it was read, with the number of the last press answered before the read ([CallDesk.read]). */
+data class RoomSeen(val view: RoomView?, val asOf: Int)
+
 class CallDesk {
     /**
      * The dock as the presses leave it, until a room would answer both buttons the same or one read after the engine answered them comes
@@ -55,12 +60,18 @@ class CallDesk {
     var last: RoomView? = null
         private set
     /** The presses the engine has answered, by number: a room read now was read after them. Read on any thread. */
-    @Volatile var answered = 0
-        private set
+    @Volatile private var answered = 0
     private val tuned = mutableMapOf<String, Tuned>()
 
-    /** Takes in what `voiceRoom()` answered, and answers what the pages show of it. */
-    fun seen(view: RoomView?, dock: (DockView) -> DockState, asOf: Int = 0): RoomView? {
+    /** `voiceRoom()` as [read] answers it. On the thread that reads: the presses answered are counted before it is asked, never after. */
+    fun read(read: () -> RoomView?): RoomSeen {
+        val asOf = answered
+        return RoomSeen(read(), asOf)
+    }
+
+    /** Takes in what [read] answered, and answers what the pages show of it. */
+    fun seen(seen: RoomSeen, dock: (DockView) -> DockState): RoomView? {
+        val (view, asOf) = seen
         if (view == null) {
             pressed = null
             last = null
