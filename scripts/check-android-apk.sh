@@ -46,7 +46,8 @@ finding() { echo "check-android-apk: ${apk}: $*" >&2; fail=1; }
 
 listing=$(zipinfo "$apk") || { echo "check-android-apk: zipinfo failed on $apk" >&2; exit 2; }
 # zipinfo's columns: permissions, version, os, size, type, method, date, time, name.
-libs=$(awk '$NF ~ /^lib\/[^/]+\/[^/]+$/ { print $6, $NF }' <<<"$listing")
+# A `/` inside a bracket expression is escaped: BSD awk (macOS) otherwise ends the regex there.
+libs=$(awk '$NF ~ /^lib\/[^\/]+\/[^\/]+$/ { print $6, $NF }' <<<"$listing")
 have=$(awk '{ split($2, p, "/"); print p[2] }' <<<"$libs" | sort -u | paste -sd' ' -)
 want=$(printf '%s\n' "$@" | sort -u | paste -sd' ' -)
 [ "$have" = "$want" ] || finding "lib/ holds ABI folders [$have], not [$want]"
@@ -91,7 +92,8 @@ gone=$(LC_ALL=C comm -23 <(echo "$bound") <(echo "$kept"))
   finding "R8 removed or renamed $(grep -c . <<<"$gone") of the $(grep -c . <<<"$bound") methods of Lchat/dilla/engine/UniffiLib;: $(head -5 <<<"$gone" | paste -sd' ' -)"
 
 # The release's size (arm64-v8a alone).
-size=$(stat -c %s "$apk") && [[ $size =~ ^[0-9]+$ ]] || { echo "check-android-apk: cannot read the size of $apk" >&2; exit 2; }
+# wc, not stat: its flags differ between GNU and BSD, and BSD wc pads the number.
+size=$(wc -c <"$apk" | tr -d ' ') && [[ $size =~ ^[0-9]+$ ]] || { echo "check-android-apk: cannot read the size of $apk" >&2; exit 2; }
 echo "check-android-apk: $size bytes"
 if [ "$want" = arm64-v8a ]; then
   budget_file=${ENGINE_SIZE_BUDGET:-$here/../clients/phone-engine/size-budget.json}

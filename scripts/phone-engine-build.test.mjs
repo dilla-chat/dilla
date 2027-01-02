@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// The two helpers of clients/phone-engine/build-android.sh: the guard on the shipped build's features, and the list a
-// kept libwebrtc folder is compared with.
+// The helpers of the phone engine's builds (build-android.sh, build-ios.sh): the guard on the shipped build's features, the
+// list a kept libwebrtc folder is compared with, and the helper that keeps or fetches that folder.
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'dilla-engine-build-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -150,13 +150,124 @@ test('the list of a folder changes with a file changed, added or gone, an added 
   assert.notEqual(spawnSync('bash', [join(here, 'tree-manifest.sh'), join(dir, 'absent')]).status, 0);
 });
 
-test('build-android.sh runs the guard before it compiles, and keeps libwebrtc by the list', () => {
+test('a file that cannot be hashed fails the list, never an empty digest', () => {
+  const folder = join(dir, `unhashed-${++n}`), bin = join(dir, `bin-${++n}`);
+  write(join(folder, 'webrtc.ninja'), 'x');
+  for (const tool of ['sha256sum', 'shasum']) {
+    write(join(bin, tool), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(bin, tool), 0o755);
+  }
+  const r = spawnSync('bash', [join(here, 'tree-manifest.sh'), folder], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.notEqual(r.status, 0, r.stdout);
+});
+
+test('build-android.sh runs the guard before it compiles, and keeps libwebrtc by the shared helper', () => {
   const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-android.sh'), 'utf8');
   const at = script.indexOf('check-engine-features.sh" "$here/Cargo.toml" "$features" "$target"');
   assert.ok(at > 0 && at < script.indexOf('nice -n 19 cargo'), 'the guard, before the first compile');
   // The probe's mode only where the probe was asked for.
   assert.match(script, /check_probe=\(\)\nif \[ "\$\{PHONE_ENGINE_PROBE:-\}" = 1 \]; then features=voice,factory-probe; check_probe=\(--probe\); fi/);
-  assert.equal(script.match(/tree-manifest\.sh" "\$webrtc"/g)?.length, 2, 'the list written and compared');
+  assert.match(script, /webrtc=\$\(bash "\$here\/\.\.\/\.\.\/scripts\/lib\/pinned-libwebrtc\.sh" "\$target" "\$webrtc_root" "\$archive"\)$/m, 'through the helper');
+  assert.doesNotMatch(script, /tree-manifest\.sh" |fetch-libwebrtc\.sh" /, 'no copy of the helper\'s logic');
+  // macOS's bash 3.2 under set -u fails on an empty array's "${a[@]}".
+  assert.doesNotMatch(script, /(?<!\+)"\$\{check_probe\[@\]\}"/);
+});
+
+// scripts/lib/pinned-libwebrtc.sh, both phones' way to the reviewed libwebrtc, with a stand-in for fetch-libwebrtc.sh that
+// counts its fetches and names the pin it is given: fetched and listed once, kept while the pin and the list hold, fetched
+// anew when either does not.
+const pinned = (root, fetcher, name = 'ios-simulator-arm64-release', target = 'aarch64-apple-ios-sim') =>
+  spawnSync('bash', [join(here, 'lib', 'pinned-libwebrtc.sh'), target, root, name, fetcher], { encoding: 'utf8' });
+function fakeFetcher(how = 'good', release = 'ios-simulator-arm64-release') {
+  const path = join(dir, `fetch-${++n}.sh`), count = `${path}.runs`, pin = `${path}.pin`;
+  writeFileSync(count, '');
+  writeFileSync(pin, `archive ${'a'.repeat(64)} webrtc-old\n`);
+  write(path, `#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" != --pin ] || { cat "${pin}"; exit 0; }
+echo run >> "${count}"
+[ "${how}" != fails ] || { echo 'fetch-libwebrtc: SHA-256 mismatch' >&2; exit 1; }
+name=${how === 'elsewhere' ? 'other-release' : release}
+mkdir -p "$2/$name/lib" "$2/$name/include" && echo reviewed > "$2/$name/lib/libwebrtc.a" && echo x > "$2/$name/webrtc.ninja"
+echo "LK_CUSTOM_WEBRTC=$(cd "$2" && pwd -P)/$name"
+`);
+  return {
+    path,
+    runs: () => readFileSync(count, 'utf8').split('\n').filter(Boolean).length,
+    bump: () => writeFileSync(pin, `archive ${'b'.repeat(64)} webrtc-new\n`),
+  };
+}
+
+for (const [phone, target, release] of [
+  ['iPhone', 'aarch64-apple-ios-sim', 'ios-simulator-arm64-release'],
+  ['Android', 'x86_64-linux-android', 'android-x64-release'],
+]) {
+  test(`${phone}: a kept libwebrtc of another pin is fetched again, though its list holds`, () => {
+    const root = join(dir, `webrtc-${++n}`), fetch = fakeFetcher('good', release);
+    const run = () => {
+      const r = pinned(root, fetch.path, release, target);
+      assert.equal(r.status, 0, r.stderr);
+    };
+    run();
+    assert.match(readFileSync(join(root, `${release}.sha256`), 'utf8'), /^archive a{64} webrtc-old\n/);
+    run();
+    assert.equal(fetch.runs(), 1, 'kept');
+    fetch.bump();
+    run();
+    assert.equal(fetch.runs(), 2, 'the pin moved: fetched anew');
+    assert.match(readFileSync(join(root, `${release}.sha256`), 'utf8'), /^archive b{64} webrtc-new\n/);
+    run();
+    assert.equal(fetch.runs(), 2, 'kept again');
+  });
+}
+
+test('the pinned libwebrtc is fetched once, kept while its list holds, and fetched anew when it changed', () => {
+  const root = join(dir, `webrtc-${++n}`), fetch = fakeFetcher();
+  const first = pinned(root, fetch.path);
+  assert.equal(first.status, 0, first.stderr);
+  const folder = join(root, 'ios-simulator-arm64-release');
+  assert.equal(first.stdout.trim().replace(/^.*\//, ''), 'ios-simulator-arm64-release');
+  assert.equal(fetch.runs(), 1, 'fetched');
+  assert.equal(pinned(root, fetch.path).status, 0);
+  assert.equal(fetch.runs(), 1, 'kept');
+  write(join(folder, 'lib', 'libwebrtc.a'), 'not reviewed');
+  const changed = pinned(root, fetch.path);
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.equal(fetch.runs(), 2, 'a changed file: fetched anew');
+  assert.equal(readFileSync(join(folder, 'lib', 'libwebrtc.a'), 'utf8'), 'reviewed\n');
+  rmSync(`${folder}.sha256`);
+  assert.equal(pinned(root, fetch.path).status, 0);
+  assert.equal(fetch.runs(), 3, 'a folder without its list (fetched by hand, or by CI before): fetched anew');
+});
+
+test('a failed fetch, or one that unpacks elsewhere, builds nothing on an unchecked libwebrtc', () => {
+  for (const how of ['fails', 'elsewhere']) {
+    const root = join(dir, `webrtc-${++n}`), fetch = fakeFetcher(how);
+    const out = pinned(root, fetch.path);
+    assert.notEqual(out.status, 0, how);
+    assert.equal(out.stdout, '', `${how}: no folder named`);
+    assert.equal(existsSync(join(root, 'ios-simulator-arm64-release.sha256')), false, `${how}: no list kept`);
+  }
+});
+
+test('build-ios.sh decides voice once, by the tree, for libwebrtc and the app\'s link alike', () => {
+  const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
+  // factory-probe alone turns voice on: a test of the feature list's words would give its link none of libwebrtc's needs.
+  assert.doesNotMatch(script, /,voice,/, 'no decision by the words of PHONE_ENGINE_FEATURES');
+  assert.equal(script.match(/grep -q '\^webrtc-sys ' <<<"\$tree"/g)?.length, 1, 'one test, by cargo tree');
+  assert.match(script, /if \[ "\$with_voice" = 1 \]; then\n    links='\.linkedLibrary\("c\+\+"\)/, 'the link by it');
+  assert.match(script, /\[ "\$with_voice" = 1 \] \|\| \{ echo \/nonexistent-no-voice; return 0; \}/, 'libwebrtc by it');
+});
+
+test('build-ios.sh links the pinned libwebrtc for every target with voice, and never lets webrtc-sys fetch its own', () => {
+  const script = readFileSync(join(here, '..', 'clients', 'phone-engine', 'build-ios.sh'), 'utf8');
+  assert.doesNotMatch(script, /\$\{webrtc:\+/, 'no build goes on without LK_CUSTOM_WEBRTC');
+  assert.equal(script.match(/env IPHONEOS_DEPLOYMENT_TARGET=18\.0 LK_CUSTOM_WEBRTC="\$webrtc" nice -n 19 cargo/g)?.length, 2, 'both compiles');
+  assert.match(script, /pinned-libwebrtc\.sh" "\$1" "\$webrtc_root" "\$name"$/m, 'through the helper');
+  // Voice by what the features resolve to, not by their names: any feature that turns voice on links libwebrtc.
+  assert.match(script, /cargo tree [^]*?grep -q '\^webrtc-sys '[^]*?webrtc_of\(\) \{\n[^}]*nonexistent-no-voice/);
+  assert.doesNotMatch(script, /\*,voice,\*/);
+  assert.match(script, /webrtc_root=\$\{PHONE_ENGINE_LIBWEBRTC:-\$CARGO_TARGET_DIR\/libwebrtc\}/);
 });
 
 test('build-ios.sh runs the guard for every target before it compiles', () => {

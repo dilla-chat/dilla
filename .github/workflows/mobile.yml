@@ -281,7 +281,6 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
-      - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"
       - run: bash clients/phone-engine/build-ios.sh simulator
       - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"
       - run: sh clients/ios/scripts/generate.sh
@@ -296,9 +295,17 @@ jobs:
         run: |
           swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"
           swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"
-      - name: The app with voice, for the simulator
+      - name: The app with voice and its walk's tests, for the simulator
         working-directory: clients/ios
-        run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO build-for-testing
+      # The engine's voice factory comes up in the app as it is linked (WalkUITests, no network): on an iPhone simulator of the job's
+      # own, on the newest runtime, gone again at the end.
+      - name: The voice factory comes up in the app, on a simulator
+        working-directory: clients/ios
+        run: |
+          udid=$(xcrun simctl create dilla-ci com.apple.CoreSimulator.SimDeviceType.iPhone-17)
+          trap 'xcrun simctl delete "$udid"' EXIT
+          xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked
       - name: The app as it ships holds no stand-in, fixture, test host or test switch (Release, for the simulator)
         working-directory: clients/ios
         run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator

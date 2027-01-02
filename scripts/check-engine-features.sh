@@ -19,15 +19,11 @@ set -uo pipefail
 
 usage() { echo "check-engine-features: usage: check-engine-features.sh <Cargo.toml> <features> <target> [--probe|--walk]" >&2; exit 2; }
 [ "$#" -eq 3 ] || [ "$#" -eq 4 ] || usage
-# What the mode lets through, as `<crate> <feature>` lines.
+# What the mode lets through, as `<crate> <feature>` entries split by `;` (macOS's awk takes no newline in a -v value).
 case ${4-} in
   '') [ "$#" -eq 3 ] || usage; allowed='' ;;
   --probe) allowed='phone-engine factory-probe' ;;
-  --walk) allowed='phone-engine testing
-dilla-call-session testing
-dilla-call-session test-hooks
-dilla-media testing
-webrtc-sys dilla-test-frames' ;;
+  --walk) allowed='phone-engine testing;dilla-call-session testing;dilla-call-session test-hooks;dilla-media testing;webrtc-sys dilla-test-frames' ;;
   *) usage ;;
 esac
 # One line a package: `<name> v<version> …|<its features>`.
@@ -35,7 +31,7 @@ tree=$(cargo tree --manifest-path "$1" --locked -p phone-engine -e normal --feat
   --prefix none -f '{p}|{f}') || { echo "check-engine-features: cargo tree failed" >&2; exit 2; }
 grep -q '^dilla-client ' <<<"$tree" || { echo "check-engine-features: cargo tree names no dilla-client" >&2; exit 2; }
 found=$(awk -F'|' -v allowed="$allowed" '
-  BEGIN { n = split(allowed, lines, "\n"); for (i = 1; i <= n; i++) pass[lines[i]] = 1 }
+  BEGIN { n = split(allowed, lines, ";"); for (i = 1; i <= n; i++) pass[lines[i]] = 1 }
   {
     split($1, words, " "); crate = words[1]
     if (crate !~ /^(dilla-.*|phone-engine|webrtc-sys|libwebrtc|livekit)$/) next

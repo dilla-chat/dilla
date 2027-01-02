@@ -74,11 +74,17 @@ mod test_support {
 /// A build with the test hooks says so (scripts/check-engine-so.sh refuses a phone library that exports it): this crate's
 /// `test-hooks` feature is on. Never called.
 #[cfg(feature = "test-hooks")]
+#[allow(unsafe_code)] // only a symbol's name, in a build that never ships
 #[unsafe(no_mangle)]
 pub extern "C" fn dilla_testing_build_call_session_hooks() {}
+#[cfg(feature = "test-hooks")]
+dilla_media::testing_build_string!(b"DILLA_TESTING_BUILD dilla-call-session test-hooks");
 
 /// A build with the test hooks says so (scripts/check-engine-so.sh refuses a phone library that exports it): this crate's
 /// `testing` feature is on. Never called.
 #[cfg(feature = "testing")]
+#[allow(unsafe_code)] // only a symbol's name, in a build that never ships
 #[unsafe(no_mangle)]
 pub extern "C" fn dilla_testing_build_call_session() {}
+#[cfg(feature = "testing")]
+dilla_media::testing_build_string!(b"DILLA_TESTING_BUILD dilla-call-session testing");

@@ -2184,14 +2184,14 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['the iOS job on the engine\'s inputs too, a Mac for every dilla-client change', "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false'\n", "  ios:\n    needs: [changes]\n    if: needs.changes.outputs.mobile != 'false' || needs.changes.outputs.phone-engine != 'false'\n", 'job "ios" must carry the job-level if:'],
     ['the iOS job on the image\'s default Xcode', '      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer\n', '', 'job "ios" is missing: DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer'],
     ['the iOS job on another image', '    runs-on: xcode-27\n', '    runs-on: macos-15\n', 'job "ios" is missing: runs-on: xcode-27'],
-    ['the iOS engine without its checked libwebrtc', '      - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"\n', '', 'job "ios" is missing: - run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim'],
     ['the checked libwebrtc where the engine does not look', '      PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc\n', '', 'job "ios" is missing: PHONE_ENGINE_LIBWEBRTC:'],
     ['no iOS engine', '      - run: bash clients/phone-engine/build-ios.sh simulator\n', '', 'job "ios" is missing: - run: bash clients/phone-engine/build-ios.sh simulator'],
     ['an XcodeGen of the image, unchecked', '      - run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/fetch-xcodegen.sh'],
     ['the projects not generated', '      - run: sh clients/ios/scripts/generate.sh\n', '', 'job "ios" is missing: - run: sh clients/ios/scripts/generate.sh'],
     ['PhoneClient untested', '          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"\n', '', 'job "ios" is missing: swift test --package-path PhoneClient'],
     ['ScreenModels untested', '          swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"\n', '', 'job "ios" is missing: swift test --package-path ScreenModels'],
-    ['no app built', ' CODE_SIGNING_ALLOWED=NO build\n', ' CODE_SIGNING_ALLOWED=NO -showBuildSettings\n', 'job "ios" is missing: run: xcodebuild -project App/Dilla.xcodeproj'],
+    ['no app built', ' CODE_SIGNING_ALLOWED=NO build-for-testing\n', ' CODE_SIGNING_ALLOWED=NO -showBuildSettings\n', 'job "ios" is missing: run: xcodebuild -project App/Dilla.xcodeproj'],
+    ['the voice factory untried in the app', ' -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked\n', ' -only-testing:WalkUITests/WalkUITests/testConnectStandsAboveTheKeyboard\n', 'job "ios" is missing: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid"'],
     ['the app as it ships unchecked', '        run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator\n', '        run: echo skipped\n', 'job "ios" is missing: run: sh scripts/check-release.sh'],
     ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
     ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
@@ -2654,7 +2654,7 @@ const UNFOLLOWED = {
   // The APK check, run by its test through bash on zips python3 writes, with stand-in tools (no package imported).
   'scripts/check-android-apk.test.mjs': { calls: 2, starts: ['scripts/check-android-apk.sh'] },
   // The engine build's two helpers, run by their test through bash on workspaces and folders it writes (no package imported).
-  'scripts/phone-engine-build.test.mjs': { calls: 4, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh'] },
+  'scripts/phone-engine-build.test.mjs': { calls: 6, starts: ['scripts/check-engine-features.sh', 'scripts/tree-manifest.sh', 'scripts/lib/pinned-libwebrtc.sh'] },
 };
 
 /**

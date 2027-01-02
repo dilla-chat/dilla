@@ -17,9 +17,10 @@
 # PHONE_ENGINE_WALK=1: the engine of the lounge walk (clients/ios/scripts/walk-engine.mjs), with PHONE_ENGINE_FEATURES=voice,testing.
 # Without it scripts/check-engine-features.sh refuses every test feature. Never for a library that ships, so give it a
 # PHONE_ENGINE_OUT of its own.
-# PHONE_ENGINE_LIBWEBRTC: a directory that scripts/fetch-libwebrtc.sh filled for aarch64-apple-ios and -sim
-# (ios-device-arm64-release/, ios-simulator-arm64-release/): each slice links that digest-checked libwebrtc
-# (LK_CUSTOM_WEBRTC) and webrtc-sys downloads nothing. Without it webrtc-sys fetches its own, unchecked.
+# With voice, each slice links LiveKit's libwebrtc as reviewed (LK_CUSTOM_WEBRTC), and webrtc-sys downloads nothing of its own:
+# scripts/lib/pinned-libwebrtc.sh fetches it with scripts/fetch-libwebrtc.sh, checked against its pinned SHA-256, into
+# PHONE_ENGINE_LIBWEBRTC (default $CARGO_TARGET_DIR/libwebrtc), and uses a kept folder again only while it matches the list of
+# what was unpacked, as build-android.sh does. A build that cannot have it fails.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,16 +45,23 @@ wanted=${PHONE_ENGINE_FEATURES-voice}
 [ -z "$wanted" ] || features=(--features "$wanted")
 check_walk=()
 [ "${PHONE_ENGINE_WALK:-}" != 1 ] || check_walk=(--walk)
-# The pinned libwebrtc of a target, when PHONE_ENGINE_LIBWEBRTC names them.
+webrtc_root=${PHONE_ENGINE_LIBWEBRTC:-$CARGO_TARGET_DIR/libwebrtc}
+# Whether the build has voice: by what the features resolve to (webrtc-sys in the tree), not by their names, as factory-probe alone
+# turns voice on. It decides the libwebrtc and the app's link alike; the same for both targets.
+tree=$(cargo tree --manifest-path "$here/Cargo.toml" --locked -p phone-engine -e normal --features "$wanted" --target "${targets[0]}" \
+  --prefix none -f '{p}') || { echo "build-ios.sh: cargo tree failed" >&2; exit 2; }
+with_voice=0
+if grep -q '^webrtc-sys ' <<<"$tree"; then with_voice=1; fi
+# The reviewed libwebrtc of a target, with voice; without it, one that names nothing, which webrtc-sys never reads (no voice,
+# no webrtc-sys in the build).
 webrtc_of() {
-  [ -n "${PHONE_ENGINE_LIBWEBRTC:-}" ] || return 0
-  local dir
+  local name
+  [ "$with_voice" = 1 ] || { echo /nonexistent-no-voice; return 0; }
   case "$1" in
-    aarch64-apple-ios) dir=$PHONE_ENGINE_LIBWEBRTC/ios-device-arm64-release ;;
-    aarch64-apple-ios-sim) dir=$PHONE_ENGINE_LIBWEBRTC/ios-simulator-arm64-release ;;
+    aarch64-apple-ios) name=ios-device-arm64-release ;;
+    aarch64-apple-ios-sim) name=ios-simulator-arm64-release ;;
   esac
-  [ -f "$dir/webrtc.ninja" ] || { echo "build-ios.sh: no fetched libwebrtc in $dir (scripts/fetch-libwebrtc.sh $1 ...)" >&2; exit 2; }
-  echo "$dir"
+  bash "$here/../../scripts/lib/pinned-libwebrtc.sh" "$1" "$webrtc_root" "$name"
 }
 
 slices=$out/slices
@@ -65,7 +73,7 @@ for target in "${targets[@]}"; do
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
   # does not apply, and the app linked one object per crate with every Rust symbol exported.
-  env IPHONEOS_DEPLOYMENT_TARGET=18.0 ${webrtc:+LK_CUSTOM_WEBRTC=$webrtc} nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" \
+  env IPHONEOS_DEPLOYMENT_TARGET=18.0 LK_CUSTOM_WEBRTC="$webrtc" nice -n 19 cargo rustc --manifest-path "$here/Cargo.toml" \
     --locked --profile phone-lto --lib --target "$target" --crate-type staticlib ${features[@]+"${features[@]}"}
   mkdir -p "$slices/$target"
   # As built, not stripped: strip rewrites the archive's objects, and the app's link then fails on aws-lc's assembly ("address
@@ -76,7 +84,7 @@ done
 # The glue is generated from a library built without LTO (profile phone, all crate types), whose UniFFI metadata stands as
 # written; it is the same for every target, so the first one's is read.
 webrtc=$(webrtc_of "${targets[0]}")
-env IPHONEOS_DEPLOYMENT_TARGET=18.0 ${webrtc:+LK_CUSTOM_WEBRTC=$webrtc} nice -n 19 cargo build --manifest-path "$here/Cargo.toml" \
+env IPHONEOS_DEPLOYMENT_TARGET=18.0 LK_CUSTOM_WEBRTC="$webrtc" nice -n 19 cargo build --manifest-path "$here/Cargo.toml" \
   --locked --profile phone --lib --target "${targets[0]}" ${features[@]+"${features[@]}"}
 built=$CARGO_TARGET_DIR/${targets[0]}/phone/libphone_engine.a
 
@@ -105,16 +113,14 @@ cp "$gen/PhoneEngine.swift" "$package/Sources/PhoneEngine/"
 # media need libc++, iconv and these frameworks (rustc's --print native-static-libs of the voice build, 2027-01-01; the
 # system's own libraries, clang's runtime and the Swift side's frameworks come by themselves).
 links=""
-case ",$wanted," in
-  *,voice,*)
+if [ "$with_voice" = 1 ]; then
     links='.linkedLibrary("c++"), .linkedLibrary("iconv")'
     for framework in AVFAudio AVFoundation AudioToolbox CloudKit CoreAudio CoreData CoreFoundation CoreGraphics CoreImage \
       CoreLocation CoreMedia CoreText CoreVideo Foundation GLKit Metal MetalKit Network OpenGLES QuartzCore Security UIKit \
       UserNotifications VideoToolbox; do
       links="$links, .linkedFramework(\"$framework\")"
     done
-    ;;
-esac
+fi
 cat >"$package/Package.swift" <<P
 // swift-tools-version:6.0
 // Written by clients/phone-engine/build-ios.sh: not edited by hand.

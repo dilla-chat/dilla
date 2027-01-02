@@ -221,14 +221,16 @@ const REQUIRED_STEPS = {
     'runs-on: xcode-27',
     'DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer',
     '- run: rustup target add aarch64-apple-ios-sim',
-    '- run: bash scripts/fetch-libwebrtc.sh aarch64-apple-ios-sim "$PHONE_ENGINE_LIBWEBRTC"',
+    // Where build-ios.sh keeps the libwebrtc it fetches and checks by digest itself (scripts/lib/pinned-libwebrtc.sh).
     'PHONE_ENGINE_LIBWEBRTC: ${{ github.workspace }}/target-phone/libwebrtc',
     '- run: bash clients/phone-engine/build-ios.sh simulator',
     '- run: sh clients/ios/scripts/fetch-xcodegen.sh "$RUNNER_TEMP/xcodegen" >> "$GITHUB_ENV"',
     '- run: sh clients/ios/scripts/generate.sh',
     'swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"',
     'swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"',
-    "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build",
+    "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build-for-testing",
+    // The voice factory in the app as linked, on a simulator the job makes (the planned factory smoke test, R1's M7).
+    'xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked',
     // The app as it ships, for the simulator, refused if it holds a test part (the stand-in, a fixture, the silent audio host).
     'run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator',
   ],
