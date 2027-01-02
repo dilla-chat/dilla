@@ -313,11 +313,14 @@ jobs:
           smoke() {
             xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"
           }
-          if smoke; then exit 0; fi
-          # Once more only when the runner crashed or stalled, never when the test failed.
-          grep -qE 'crashed while preparing|handleStalledWait' "$RUNNER_TEMP/smoke.log" || exit 1
-          echo "::warning::the test runner crashed or stalled; the voice factory smoke test runs once more"
-          smoke
+          if ! smoke; then
+            # Once more only when the runner crashed or stalled, never when the test failed.
+            grep -qE 'crashed while preparing|handleStalledWait' "$RUNNER_TEMP/smoke.log" || exit 1
+            echo "::warning::the test runner crashed or stalled; the voice factory smoke test runs once more"
+            smoke
+          fi
+          # The one test ran and passed: a name that matches no test runs none, and xcodebuild still exits 0.
+          grep -qF "Test Case '-[WalkUITests.WalkUITests testTheVoiceFactoryComesUpInTheAppAsLinked]' passed" "$RUNNER_TEMP/smoke.log" && grep -qF 'Executed 1 test, with 0 failures' "$RUNNER_TEMP/smoke.log" && ! grep -qE 'Executed ([02-9]|[1-9][0-9]+) tests' "$RUNNER_TEMP/smoke.log" || { echo "::error::the voice factory smoke test did not run as the one test"; exit 1; }
       - name: The app as it ships holds no stand-in, fixture, test host or test switch (Release, for the simulator)
         working-directory: clients/ios
         run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator

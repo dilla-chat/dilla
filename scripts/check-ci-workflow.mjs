@@ -237,7 +237,9 @@ const REQUIRED_STEPS = {
     'xcrun simctl bootstatus "$udid" -b',
     "trap 'xcrun simctl delete \"$udid\"' EXIT",
     'xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"',
-    'if smoke; then exit 0; fi',
+    'if ! smoke; then',
+    // Exactly the one test ran, and passed (a renamed test matches nothing, runs no test, and exits 0).
+    "grep -qF \"Test Case '-[WalkUITests.WalkUITests testTheVoiceFactoryComesUpInTheAppAsLinked]' passed\" \"$RUNNER_TEMP/smoke.log\" && grep -qF 'Executed 1 test, with 0 failures' \"$RUNNER_TEMP/smoke.log\" && ! grep -qE 'Executed ([02-9]|[1-9][0-9]+) tests' \"$RUNNER_TEMP/smoke.log\" || { echo \"::error::the voice factory smoke test did not run as the one test\"; exit 1; }",
     "grep -qE 'crashed while preparing|handleStalledWait' \"$RUNNER_TEMP/smoke.log\" || exit 1",
     // The app as it ships, for the simulator, refused if it holds a test part (the stand-in, a fixture, the silent audio host).
     'run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator',
