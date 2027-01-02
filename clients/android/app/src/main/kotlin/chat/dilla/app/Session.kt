@@ -169,7 +169,13 @@ class Session(
         running = client
         watcher.execute {
             while (running === client) {
-                val changed = try { client.nextChange(waitMs) } catch (e: EngineException) { break }
+                val changed = try {
+                    client.nextChange(waitMs)
+                } catch (e: EngineException) {
+                    // Stopped by itself, with whatever ended in the same change: one more change, so that a call is read again and goes.
+                    version.update { it + 1 }
+                    break
+                }
                 if (changed != null) version.update { it + 1 }
             }
         }

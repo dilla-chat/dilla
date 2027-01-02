@@ -6,8 +6,10 @@ class WaitingJoin {
 }
 
 /**
- * Join, asking first for what is [missing] of the permissions. The system answers to whichever activity there is then (a turn of the phone makes
- * a new one), and that one takes up the waiting Join: [answered]. Of two pressed meanwhile the last wins.
+ * Join, asking first for what is [missing] of the permissions: everything not granted, at every Join. The system is the one that stops asking:
+ * after two real denials it answers at once with no dialog, and a dialog closed without a choice counts as none. The system answers to whichever
+ * activity there is then (a turn of the phone makes a new one), and that one takes up the waiting Join: [answered]. Of two pressed meanwhile the
+ * last wins.
  */
 class JoinAsk(
     private val waiting: WaitingJoin, private val missing: () -> List<String>, private val ask: (List<String>) -> Unit,

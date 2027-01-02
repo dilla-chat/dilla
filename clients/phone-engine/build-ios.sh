@@ -14,6 +14,9 @@
 # At most two compile jobs (CARGO_BUILD_JOBS overrides it), at the lowest priority. Exit: 0 built, 2 usage, else the failing step's.
 # PHONE_ENGINE_FEATURES: the engine's features, comma-separated; `voice` (the desktop's media, with LiveKit's libwebrtc) when
 # unset, as the app needs it (its test host calls the voice factory check). Set it empty for an engine without voice.
+# PHONE_ENGINE_WALK=1: the engine of the lounge walk (clients/ios/scripts/walk-engine.mjs), with PHONE_ENGINE_FEATURES=voice,testing.
+# Without it scripts/check-engine-features.sh refuses every test feature. Never for a library that ships, so give it a
+# PHONE_ENGINE_OUT of its own.
 # With voice, each slice links LiveKit's libwebrtc as reviewed (LK_CUSTOM_WEBRTC), and webrtc-sys downloads nothing of its own:
 # scripts/lib/pinned-libwebrtc.sh fetches it with scripts/fetch-libwebrtc.sh, checked against its pinned SHA-256, into
 # PHONE_ENGINE_LIBWEBRTC (default $CARGO_TARGET_DIR/libwebrtc), and uses a kept folder again only while it matches the list of
@@ -40,6 +43,8 @@ done
 features=()
 wanted=${PHONE_ENGINE_FEATURES-voice}
 [ -z "$wanted" ] || features=(--features "$wanted")
+check_walk=()
+[ "${PHONE_ENGINE_WALK:-}" != 1 ] || check_walk=(--walk)
 webrtc_root=${PHONE_ENGINE_LIBWEBRTC:-$CARGO_TARGET_DIR/libwebrtc}
 # The reviewed libwebrtc of a target, with voice; without it, one that names nothing, which webrtc-sys never reads (no voice,
 # no webrtc-sys in the build).
@@ -57,8 +62,8 @@ slices=$out/slices
 rm -rf -- "$slices"
 for target in "${targets[@]}"; do
   webrtc=$(webrtc_of "$target")
-  # No dilla-client test code in what ships (as build-android.sh checks).
-  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target"
+  # No test code in what ships (as build-android.sh checks).
+  bash "$here/../../scripts/check-engine-features.sh" "$here/Cargo.toml" "$wanted" "$target" ${check_walk[@]+"${check_walk[@]}"}
   # The cc crate (SQLite, aws-lc) takes the deployment target from here; the generator below is built for the Mac apart.
   # The static library alone, with the profile phone-lto: where the crate types include lib or cdylib (Cargo.toml), LTO
   # does not apply, and the app linked one object per crate with every Rust symbol exported.

@@ -115,6 +115,15 @@ class SessionTest {
         waitFor { engine.client.stopped }
     }
 
+    @Test fun aClientThatStopsByItselfIsAChangeToo() {
+        val session = started(engine)
+        val before = session.changes.value
+        // The engine stops in the same change that ends a call: the wait for a change answers with the stop.
+        engine.client.stopped = true
+        waitFor { session.changes.value > before }
+        session.stop()
+    }
+
     @Test fun theClientsStopIsAChangeTooSoACallSeesItsRoomGo() {
         val session = started(engine)
         val before = session.changes.value

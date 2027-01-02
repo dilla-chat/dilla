@@ -17,7 +17,10 @@
 #     clients/phone-engine/size-budget.json (ENGINE_SIZE_BUDGET overrides the path). A missing file, or one without that
 #     number, fails. Other ABI sets (CI's x86_64 build, which is not released) have no APK budget.
 # Usage: check-android-apk.sh <apk> <abi>...
-# dexdump and zipalign: DEXDUMP and ZIPALIGN, else ANDROID_HOME's build-tools 35.0.0. zipinfo (unzip's) and jq on PATH.
+#   - each ABI's libphone_engine.so, as it is in the APK, exports no test hook and no testing probe (scripts/lib/engine-hooks.sh): a
+#     release built on somebody's own machine is held to what build-android.sh holds its libraries to;
+# dexdump and zipalign: DEXDUMP and ZIPALIGN, else ANDROID_HOME's build-tools 35.0.0. llvm-nm: LLVM_BIN's, else the NDK's under
+# ANDROID_HOME, else on PATH. unzip, zipinfo and jq on PATH.
 # Exit: 0 passes, 1 a finding, 2 usage or tooling error.
 set -uo pipefail
 
@@ -32,6 +35,12 @@ for t in "$dexdump" "$zipalign"; do [ -x "$t" ] || { echo "check-android-apk: no
 command -v zipinfo >/dev/null 2>&1 || { echo "check-android-apk: zipinfo is not installed" >&2; exit 2; }
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=lib/engine-hooks.sh
+. "$here/lib/engine-hooks.sh"
+nm=$(llvm_tool llvm-nm) || { echo "check-android-apk: no llvm-nm (set LLVM_BIN or ANDROID_HOME)" >&2; exit 2; }
+command -v unzip >/dev/null 2>&1 || { echo "check-android-apk: unzip is not installed" >&2; exit 2; }
+work=$(mktemp -d) || exit 2
+trap 'rm -rf "$work"' EXIT
 fail=0
 finding() { echo "check-android-apk: ${apk}: $*" >&2; fail=1; }
 
@@ -45,6 +54,12 @@ for abi in "$@"; do
   for lib in libphone_engine.so libjnidispatch.so; do
     grep -qx "[a-zA-Z]* lib/$abi/$lib" <<<"$libs" || finding "has no lib/$abi/$lib"
   done
+  if grep -qx "[a-zA-Z]* lib/$abi/libphone_engine.so" <<<"$libs"; then
+    unzip -p "$apk" "lib/$abi/libphone_engine.so" >"$work/$abi.so" || { echo "check-android-apk: cannot extract lib/$abi/libphone_engine.so" >&2; exit 2; }
+    exported=$("$nm" -D --defined-only --format=just-symbols "$work/$abi.so") || { echo "check-android-apk: llvm-nm failed on lib/$abi/libphone_engine.so" >&2; exit 2; }
+    # A name's version (`@@JNI_WEBRTC`) is not part of the name.
+    refuse_hooks "lib/$abi/libphone_engine.so " "$(sed 's/@.*//' <<<"$exported")"
+  fi
 done
 while read -r method name; do
   [ -n "$name" ] || continue

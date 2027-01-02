@@ -167,9 +167,9 @@ class BluetoothAsk(activity: ComponentActivity, private val holder: VoiceHolder)
 }
 
 /**
- * Join from the app in sight: the microphone and the notification are asked at the first Join. A refused microphone joins listen-only; a
- * refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A turn of the phone during the
- * question keeps the waiting Join ([WaitingJoin]): the activity made anew gets the answer and joins.
+ * Join from the app in sight: the microphone and the notification are asked at a Join while not granted ([JoinAsk]). A refused microphone joins
+ * listen-only; a refused notification changes nothing (the service runs all the same). Made with the activity, before it starts. A turn of the
+ * phone during the question keeps the waiting Join ([WaitingJoin]): the activity made anew gets the answer and joins.
  */
 class VoiceJoin(private val activity: ComponentActivity, private val holder: VoiceHolder) {
     private val asking = JoinAsk(holder.waitingJoin, { WANTED.filterNot(::has) }, { ask.launch(it.toTypedArray()) }, ::go)

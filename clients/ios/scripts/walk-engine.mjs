@@ -10,7 +10,7 @@
 //   The walk host needs call-peer beside it (or DILLA_CALL_PEER): build both in one step, as WALK.md does,
 //   `cargo build --features voice --example walk-host --example call-peer` in clients/phone-engine.
 //   voice: the lounge walk instead (join, bob speaking, his level, mute and unmute, leave). Its engine is a test build with the silent
-//   audio host (build-ios.sh with PHONE_ENGINE_FEATURES=voice,testing, into a PHONE_ENGINE_OUT of its own), checked here; the project
+//   audio host (build-ios.sh with PHONE_ENGINE_WALK=1 and PHONE_ENGINE_FEATURES=voice,testing, into a PHONE_ENGINE_OUT of its own), checked here; the project
 //   is generated for it, and generated again for PHONE_ENGINE_SHIPPED_OUT (the engine it was on before) when the walk ends.
 // Exit: the test's, 2 usage or a missing part, 1 the host did not start.
 import { spawn, spawnSync } from 'node:child_process';
