@@ -302,10 +302,22 @@ jobs:
       # own, on the newest runtime, gone again at the end.
       - name: The voice factory comes up in the app, on a simulator
         working-directory: clients/ios
+        timeout-minutes: 25
         run: |
+          set -o pipefail
           udid=$(xcrun simctl create dilla-ci com.apple.CoreSimulator.SimDeviceType.iPhone-17)
           trap 'xcrun simctl delete "$udid"' EXIT
-          xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked
+          # Booted, and waited for, before the test: on a cold simulator the runner stalled while preparing (PR #342, 3fe95d564).
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          smoke() {
+            xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"
+          }
+          if smoke; then exit 0; fi
+          # Once more only when the runner crashed or stalled, never when the test failed.
+          grep -qE 'crashed while preparing|handleStalledWait' "$RUNNER_TEMP/smoke.log" || exit 1
+          echo "::warning::the test runner crashed or stalled; the voice factory smoke test runs once more"
+          smoke
       - name: The app as it ships holds no stand-in, fixture, test host or test switch (Release, for the simulator)
         working-directory: clients/ios
         run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator

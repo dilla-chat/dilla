@@ -231,7 +231,14 @@ const REQUIRED_STEPS = {
     'swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"',
     "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build-for-testing",
     // The voice factory in the app as linked, on a simulator the job makes (the planned factory smoke test, R1's M7).
-    'xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked',
+    // On a simulator booted and waited for (a cold one stalled the runner, PR #342), each test bounded, and run once more only when the
+    // runner crashed or stalled, never on the test's own failure.
+    'xcrun simctl boot "$udid"',
+    'xcrun simctl bootstatus "$udid" -b',
+    "trap 'xcrun simctl delete \"$udid\"' EXIT",
+    'xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 test-without-building -only-testing:WalkUITests/WalkUITests/testTheVoiceFactoryComesUpInTheAppAsLinked 2>&1 | tee "$RUNNER_TEMP/smoke.log"',
+    'if smoke; then exit 0; fi',
+    "grep -qE 'crashed while preparing|handleStalledWait' \"$RUNNER_TEMP/smoke.log\" || exit 1",
     // The app as it ships, for the simulator, refused if it holds a test part (the stand-in, a fixture, the silent audio host).
     'run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator',
   ],
