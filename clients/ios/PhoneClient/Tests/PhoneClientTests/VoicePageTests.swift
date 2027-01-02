@@ -93,6 +93,35 @@ extension CallTests {
     #expect(waited.count == 1 && waited.allSatisfy { $0 > 0 })
   }
 
+  /// The engine's views that keep coming while the system refuses: one unmute, one more later, and none after, however many views
+  /// come while it waits or after (the re-review's M-b). A mute after it is asked, and the unmute after that is tried anew.
+  @Test func aRefusedUnmuteIsRetriedOnceWhateverViewsCome() async throws {
+    let w = World()
+    let gate = Gate()
+    w.calls.later = { _ in await gate.wait() }
+    await w.running()
+    await w.calls.engineMuted(true)
+    await w.settled()
+    w.system.refuses = true
+    let first = Task { await w.calls.engineMuted(false) }
+    while gate.waiters == 0 { await Task.yield() }
+    let more = (0..<3).map { _ in Task { await w.calls.engineMuted(false) } }
+    for _ in 0..<20 { await Task.yield() }
+    gate.open()
+    await first.value
+    for task in more { await task.value }
+    await w.settled()
+    for _ in 0..<3 { await w.calls.engineMuted(false) }
+    await w.settled()
+    let unmutes = { w.system.requests.filter { if case .mute(_, false) = $0 { true } else { false } }.count }
+    #expect(unmutes() == 2, "\(w.system.requests)")
+    w.system.refuses = false
+    await w.calls.engineMuted(true)
+    await w.calls.engineMuted(false)
+    await w.settled()
+    #expect(unmutes() == 3, "\(w.system.requests)")
+  }
+
   /// A listen-only call whose mute the system refused still shows the engine's later: the refusal leaves nothing waiting (M-3).
   @Test func aRefusedListenOnlyMuteLeavesTheLockScreenFree() async throws {
     let w = World(microphone: false)

@@ -295,6 +295,10 @@ extension CallKitController: PhoneCall {}
     var showing: Bool?
     /// The engine's latest, also what came while `showing` was on its way: shown once that is done.
     var wanted: Bool?
+    /// A refused unmute waits to be asked once more: the views that come meanwhile ask nothing of their own.
+    var retrying = false
+    /// The unmute was refused twice: not asked again until the engine mutes once more.
+    var unmuteRefused = false
   }
   private var call: Call?
   private var nextRoute: CallRoute?
@@ -410,25 +414,29 @@ extension CallKitController: PhoneCall {}
   public func engineMuted(_ on: Bool) async {
     guard route == .callKit, call?.joined == true else { return }
     call?.wanted = on
+    if on { call?.unmuteRefused = false }
     await show()
   }
 
   /// The engine's latest on the lock screen, one request at a time. A refused mute is not asked again as it was, so a system that
   /// refuses is not asked in a loop. A refused unmute is asked once more a while later (`retried`): a lock screen left muted while
-  /// the engine is live says less than is true.
+  /// the engine is live says less than is true. Once per refusal, whatever views come (`retrying`, `unmuteRefused`).
   private func show(refused: Bool? = nil, retried: Bool = false) async {
-    guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, let on = current.wanted,
-      current.shownMuted != on, on != refused
+    guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, !current.retrying,
+      let on = current.wanted, current.shownMuted != on, on != refused, on || !current.unmuteRefused
     else { return }
     call?.showing = on
     do { try await system.request(.mute(current.id, on)) } catch {
       guard call?.id == current.id else { return }
       call?.showing = nil
       if !on, !retried {
+        call?.retrying = true
         await later(Self.retryAfter)
         guard call?.id == current.id else { return }
+        call?.retrying = false
         return await show(retried: true)
       }
+      if !on { call?.unmuteRefused = true }
       await show(refused: on, retried: retried)
     }
   }
