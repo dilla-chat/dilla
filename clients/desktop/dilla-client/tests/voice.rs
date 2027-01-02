@@ -1771,6 +1771,55 @@ async fn a_remove_commit_that_lost_its_epoch_is_made_again() {
     .await;
 }
 
+/// A 409 is no proof that a commit was refused: bob's commit of alice's Remove lands, its answer is not kept, and the
+/// same commit sent again is answered `409 E_COMMIT_CONFLICT` (this commit won). Bob reads the group before he drops
+/// anything, finds his own commit there, and stays in the call one epoch on: no rejoin, no removal of himself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_remove_commit_that_landed_and_is_answered_409_is_kept() {
+    use dilla_client::sync::faults::{Lost, commit_lost, lose_commit};
+    let w = world("voice-commit-landed").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    enter(&a, w.voice).await;
+    enter(&b, w.voice).await;
+    together(&[&a, &b], 2).await;
+    let before = b.state().borrow().voice.call.epoch.expect("bob's epoch");
+    let group = b
+        .state()
+        .borrow()
+        .voice
+        .call
+        .group_id
+        .expect("bob's call group");
+    lose_commit(group, Lost::LandedThenResent);
+    a.voice().leave().await.unwrap().expect("alice leaves");
+    assert!(
+        commit_lost(group, WAIT).await,
+        "bob's commit lands and its re-send is answered"
+    );
+    let alone = until(&b, "bob is alone", |s| s.voice.call.roster.len() == 1).await;
+    assert_eq!(
+        alone.voice.call.epoch,
+        Some(before + 1),
+        "his own commit, once"
+    );
+    // He stays: his commit is his, not one to rejoin over or to be removed by.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let s = b.state().borrow().clone();
+    assert_eq!(
+        s.voice.call.phase,
+        CallPhase::In,
+        "bob is still in the call"
+    );
+    assert_eq!(s.voice.call.group_id, Some(group));
+    assert_eq!(s.voice.call.error, None);
+    assert_eq!(
+        s.voice.call.epoch,
+        Some(before + 1),
+        "no rejoin moved it again"
+    );
+}
+
 /// Alice leaves the call; bob's first commit of her Remove is answered `how`; bob's roster drops her all the same.
 async fn remove_commit_refused_once(how: dilla_client::sync::faults::Lost, tag: &'static str) {
     use dilla_client::sync::faults::{commit_lost, lose_commit};

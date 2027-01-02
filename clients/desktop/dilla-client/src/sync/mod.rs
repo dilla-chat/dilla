@@ -2578,9 +2578,14 @@ impl Engine {
                 let p = proposals.clone();
                 let body = with_core(&self.core, move |c| c.commit_build(&g, &p)).await?;
                 built = true;
+                #[cfg(feature = "testing")]
+                let resend = {
+                    let (api, body) = (self.api.clone(), body.clone());
+                    move || async move { api.post_commit(&g, body).await }
+                };
                 let sent = self.api.post_commit(&g, body);
                 #[cfg(feature = "testing")]
-                let sent = faults::commit_sent(&g, sent);
+                let sent = faults::commit_sent(&g, sent, resend);
                 sent.await?;
                 if self.stopped() {
                     return Err(SyncError::Stopped);
@@ -2618,20 +2623,30 @@ impl Engine {
                     // Only a commit this attempt built (a pending call-rotation commit is left alone). It may have landed,
                     // and one with a path can be read by this device only while it is staged: so the log is read first,
                     // and its end drops the commit ([`Self::settle_commit`]), now or, if it cannot be read now, later.
-                    // Only a device that is out reads no log; its commit was refused. One refused for its timing did not
-                    // land either (the instance refuses before it stores anything): it is dropped before the log is
-                    // read, or a call's group, whose commits the log's end does not settle, would keep it staged and
-                    // refuse the rebuild (`E_CORE_STATE`).
+                    // Only a device that is out reads no log; its commit was refused. A 422 for its timing proves the
+                    // commit did not land (the instance refuses before it stores anything): it is dropped before the log
+                    // is read. A 409 proves nothing of the kind (a re-sent request whose first try landed, its answer not
+                    // kept, is answered 409 with this very commit as the winner): the log is read first, and only a
+                    // commit still staged after it lost to another one. A call's group, whose log end settles no staged
+                    // commit, would otherwise keep it and refuse the rebuild (`E_CORE_STATE`); and an own commit that
+                    // landed and was dropped cannot be read any more, which ends the call as removed.
                     if built {
                         if e.api().is_some_and(|a| a.is(403, "E_LEAF_NOT_CURRENT"))
                             || self.membership_lost(g, &e).await
                         {
                             let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                         } else {
-                            if rebuild.is_some() {
+                            let refused = e.api().and_then(commit_timing_rule).is_some();
+                            if refused {
                                 let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
                             }
                             self.clone().catch_up_now(g, Source::Commit).await;
+                            if rebuild.is_some()
+                                && !refused
+                                && self.row(g).await.is_some_and(|r| r.pending_commit)
+                            {
+                                let _ = with_core(&self.core, move |c| c.commit_abort(&g)).await;
+                            }
                         }
                     }
                     if let Some(rebuild) = rebuild {
@@ -5425,6 +5440,10 @@ pub mod faults {
         /// It does not leave the device, and the instance's answer is that another commit won the epoch (`409
         /// E_COMMIT_CONFLICT`).
         RefusedAsConflict,
+        /// It lands, its answer is not kept (as after a `429 E_BUSY` the instance never records, or a replay evicted),
+        /// and the same commit sent again is answered by the instance itself: `409 E_COMMIT_CONFLICT`, the winner
+        /// being this very commit.
+        LandedThenResent,
     }
 
     static LOST: Mutex<Option<HashMap<[u8; 16], Lost>>> = Mutex::new(None);
@@ -5453,10 +5472,14 @@ pub mod faults {
     }
 
     /// The commit `sent` of `group`, or what the test makes of it.
-    pub(super) async fn commit_sent<T>(
+    pub(super) async fn commit_sent<T, R>(
         group: &[u8; 16],
         sent: impl Future<Output = Result<T, super::ApiError>>,
-    ) -> Result<T, super::ApiError> {
+        resend: impl FnOnce() -> R,
+    ) -> Result<T, super::ApiError>
+    where
+        R: Future<Output = Result<T, super::ApiError>>,
+    {
         let Some(how) = lost(group) else {
             return sent.await;
         };
@@ -5481,6 +5504,7 @@ pub mod faults {
                 ..super::ApiError::local(422, "E_COMMIT_INVALID", "")
             }),
             Lost::RefusedAsConflict => Err(super::ApiError::local(409, "E_COMMIT_CONFLICT", "")),
+            Lost::LandedThenResent => resend().await,
             Lost::Unsent | Lost::Closed => std::future::pending().await,
         }
     }
