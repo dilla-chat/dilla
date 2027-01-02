@@ -229,6 +229,8 @@ const REQUIRED_STEPS = {
     'swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"',
     'swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"',
     "run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath \"$RUNNER_TEMP/derived\" CODE_SIGNING_ALLOWED=NO build",
+    // The app as it ships, for the simulator, refused if it holds a test part (the stand-in, a fixture, the silent audio host).
+    'run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator',
   ],
   // mobile.yml: the phone engine's own checks, in its own workspace, the live tests against a test host and the WASI core
   // built in the job.
@@ -4396,6 +4398,39 @@ export function checkAndroidReleaseWorkflow(root) {
   return problems;
 }
 
+/** A step that sends the iPhone app to TestFlight or the App Store, by any of the ways there are. */
+export const IOS_UPLOAD = /altool|--upload-app|-exportArchive|iTMSTransporter|testflight|fastlane\s+(?:pilot|deliver|upload_to)|app-store-connect|appstoreconnect|upload-app-store/i;
+/** The check of the app as it ships, for a phone: before an upload, in the same job. */
+export const IOS_RELEASE_CHECK = /^sh (?:clients\/ios\/)?scripts\/check-release\.sh "[^"\n]+"$/;
+
+/** No iPhone build reaches TestFlight or the App Store unchecked: a job that uploads one (no workflow does yet) first runs
+ *  clients/ios/scripts/check-release.sh for a phone (not the simulator, CI's), in a step of its own, never allowed to fail, and no step
+ *  before the upload builds the app again (the ruling on the silent audio host's review). */
+export function checkIosUploads(root) {
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
+  const problems = [];
+  for (const file of files) {
+    let doc;
+    try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; }
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const said = (step) => `${step?.run ?? ''}\n${step?.uses ?? ''}\n${JSON.stringify(step?.with ?? {})}`;
+      steps.forEach((step, at) => {
+        if (!IOS_UPLOAD.test(said(step))) return;
+        const checked = steps.slice(0, at).findLastIndex((s) => typeof s?.run === 'string' && IOS_RELEASE_CHECK.test(s.run.trim()) && !s['continue-on-error']);
+        if (checked < 0) {
+          problems.push(`${file}: job "${name}" uploads the iPhone app (step ${at + 1}) without running clients/ios/scripts/check-release.sh for a phone before it, in a step of its own that may not fail`);
+        } else if (steps.slice(checked + 1, at).some((s) => /xcodebuild\b[^\n]*\b(?:build|archive)\b/.test(s?.run ?? ''))) {
+          problems.push(`${file}: job "${name}" builds the iPhone app again between check-release.sh and its upload (step ${at + 1})`);
+        }
+      });
+    }
+  }
+  return problems;
+}
+
 /** check-engine-so.sh and check-android-apk.sh read another budget file where ENGINE_SIZE_BUDGET names one: their tests'
  *  override. A workflow that set it, by any way, would choose its own budget. */
 export function checkSizeBudgetOverride(root) {
@@ -4408,7 +4443,7 @@ export function checkSizeBudgetOverride(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root), ...checkSizeBudgetOverride(root)];
+  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root), ...checkAndroidReleaseWorkflow(root), ...checkSizeBudgetOverride(root), ...checkIosUploads(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

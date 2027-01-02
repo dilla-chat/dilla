@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkSizeBudgetOverride, checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkIosUploads, checkSizeBudgetOverride, checkAndroidReleaseWorkflow, ANDROID_CERT_SHA256, checkMobileWorkflow, audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkActionPins, unpinned, ARTIFACT_MAJORS, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -2192,6 +2192,7 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
     ['PhoneClient untested', '          swift test --package-path PhoneClient --scratch-path "$RUNNER_TEMP/swiftpm/pc"\n', '', 'job "ios" is missing: swift test --package-path PhoneClient'],
     ['ScreenModels untested', '          swift test --package-path ScreenModels --scratch-path "$RUNNER_TEMP/swiftpm/sm"\n', '', 'job "ios" is missing: swift test --package-path ScreenModels'],
     ['no app built', ' CODE_SIGNING_ALLOWED=NO build\n', ' CODE_SIGNING_ALLOWED=NO -showBuildSettings\n', 'job "ios" is missing: run: xcodebuild -project App/Dilla.xcodeproj'],
+    ['the app as it ships unchecked', '        run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator\n', '        run: echo skipped\n', 'job "ios" is missing: run: sh scripts/check-release.sh'],
     ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
     ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
     ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
@@ -5186,6 +5187,28 @@ test('no workflow sets ENGINE_SIZE_BUDGET: the size checks read the committed bu
   }
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (t) => mustChange(t, "      CARGO_INCREMENTAL: '0'\n", "      CARGO_INCREMENTAL: '0'\n      ENGINE_SIZE_BUDGET: x\n") })], { encoding: 'utf8' });
   assert.match(cli.stderr, /^mobile\.yml:\d+: sets ENGINE_SIZE_BUDGET/m);
+});
+
+test('no iPhone build reaches TestFlight without check-release.sh for a phone before it', () => {
+  assert.deepEqual(checkIosUploads(REPO_ROOT), []);
+  const job = (steps) => `name: testflight\non: workflow_dispatch\npermissions:\n  contents: read\njobs:\n  upload:\n    runs-on: xcode-27\n    steps:\n${steps}`;
+  const archive = '      - run: xcodebuild -project clients/ios/App/Dilla.xcodeproj -scheme Dilla -configuration Release archive -archivePath "$RUNNER_TEMP/Dilla.xcarchive"\n';
+  const check = '      - run: sh clients/ios/scripts/check-release.sh "$RUNNER_TEMP/release"\n';
+  const upload = '      - run: xcrun altool --upload-app -f "$RUNNER_TEMP/Dilla.ipa" -t ios\n';
+  const problemsOf = (steps) => checkIosUploads(workflowsRoot({ 'testflight.yml': () => job(steps) }));
+  assert.deepEqual(problemsOf(archive + check + upload), [], 'checked, then uploaded');
+  for (const [what, steps, needle] of [
+    ['no check', archive + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check after the upload', archive + upload + check, 'without running clients/ios/scripts/check-release.sh'],
+    ['the simulator\'s check, not a phone\'s', archive + check.replace('"\n', '" simulator\n') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check allowed to fail', archive + check.replace('      - run:', '      - continue-on-error: true\n        run:') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['the check beside another command', archive + check.replace('"\n', '" || true\n') + upload, 'without running clients/ios/scripts/check-release.sh'],
+    ['built again after the check', check + archive + upload, 'builds the iPhone app again'],
+    ['an upload by an action', archive + '      - uses: apple-actions/upload-testflight-build@0000000000000000000000000000000000000000 # v3\n', 'without running clients/ios/scripts/check-release.sh'],
+    ['an upload by fastlane', archive + '      - run: fastlane pilot upload --ipa Dilla.ipa\n', 'without running clients/ios/scripts/check-release.sh'],
+  ]) assertReported(problemsOf(steps), needle, what);
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'testflight.yml': () => job(archive + upload) })], { encoding: 'utf8' });
+  assert.match(cli.stderr, /^testflight\.yml: job "upload" uploads the iPhone app/m);
 });
 
 test('sccache falls back on cache I/O errors', () => {

@@ -298,6 +298,9 @@ jobs:
       - name: The app with voice, for the simulator
         working-directory: clients/ios
         run: xcodebuild -project App/Dilla.xcodeproj -scheme Dilla -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO build
+      - name: The app as it ships holds no stand-in, fixture, test host or test switch (Release, for the simulator)
+        working-directory: clients/ios
+        run: sh scripts/check-release.sh "$RUNNER_TEMP/release" simulator
       - name: sccache statistics
         if: always()
         run: sccache --show-stats
