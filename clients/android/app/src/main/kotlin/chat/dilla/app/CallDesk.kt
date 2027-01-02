@@ -107,7 +107,7 @@ class CallDesk {
     /** The microphone's button, on the dock or a bar, from the dock as [shown]. */
     fun microphone(call: CallControls, shown: DockState) {
         if (shown.micPress == null) return
-        val dock = pressed ?: shown
+        val dock = pressed.takeUnless { answered >= presses } ?: shown
         val mute = dock.micPress ?: return
         pressed = dock.copy(mic = if (mute) Mic.Muted else Mic.On, deafened = mute && dock.deafened)
         call.setMuted(mute, answers())
@@ -116,7 +116,7 @@ class CallDesk {
     /** The headset's button. */
     fun headset(call: CallControls, shown: DockState) {
         if (shown.headsetPress == null) return
-        val dock = pressed ?: shown
+        val dock = pressed.takeUnless { answered >= presses } ?: shown
         val deafen = dock.headsetPress ?: return
         pressed = dock.copy(deafened = deafen)
         call.setDeafened(deafen, answers())
