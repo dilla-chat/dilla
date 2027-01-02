@@ -1757,7 +1757,9 @@ async fn a_line_just_after_a_join_is_delivered() {
     enter(&a, w.voice).await;
     until(&a, "alice is in", |s| s.voice.call.phase == CallPhase::In).await;
     listed(&b, w.voice).await;
-    // Three lines from one device: under the instance's limit (four per ten seconds) while its clock stands still.
+    // Three lines from one device, each within the instance's limit (four call states per ten seconds). A line refused
+    // for its epoch spends one of those too (the limit is taken before the epoch is checked) and the host's clock
+    // stands still, so each join is given a window of its own: the clock moves ten seconds after it.
     for n in 0..3 {
         together(&[&a], 1).await;
         b.voice().join(w.voice).await.unwrap().expect("bob joins");
@@ -1779,6 +1781,10 @@ async fn a_line_just_after_a_join_is_delivered() {
         until(&b, "bob reads it", |s| line_in(s, &text).is_some()).await;
         b.voice().leave().await.unwrap().expect("bob leaves");
         until(&b, "bob is out", |s| s.voice.call.phase == CallPhase::Idle).await;
+        let control = w.host.control.clone();
+        tokio::task::spawn_blocking(move || world::advance_clock(&control, 10, false))
+            .await
+            .unwrap();
     }
     drop((a, b));
 }
