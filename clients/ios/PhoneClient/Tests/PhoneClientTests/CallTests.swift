@@ -800,8 +800,42 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   func holdsJoin(of channelId: String) { lock.withLock { heldRoom = channelId } }
   func releaseJoin() { joinReleased.signal() }
 
+  /// Every join stays under way until `answer` (the shared sequence cases): answers go to the joins in the order they came.
+  var scripted = false
+  private var waiting: [DispatchSemaphore] = []
+  /// Joins a leave came for while they were under way: they answer as cancelled ones, as the engine's leave abandons them.
+  private var cancelled: Set<ObjectIdentifier> = []
+  private var answers: [Bool] = []
+  private var returned = 0
+  /// The joins under way now, and how many have answered.
+  var joinsUnderWay: Int { lock.withLock { waiting.count } }
+  var joinsAnswered: Int { lock.withLock { returned } }
+  /// The oldest join under way answers: it goes through (`ok`), or the engine refuses it.
+  func answer(ok: Bool) {
+    let next: DispatchSemaphore? = lock.withLock {
+      guard !waiting.isEmpty else { return nil }
+      answers.append(ok)
+      return waiting.removeFirst()
+    }
+    next?.signal()
+  }
+
   func voiceJoin(channelId: String, micAllowed: Bool) throws {
     note(.join(channelId, micAllowed: micAllowed))
+    if lock.withLock({ scripted }) {
+      let mine = DispatchSemaphore(value: 0)
+      lock.withLock { waiting.append(mine) }
+      // The bound is the test's own failure: a case that never answers a join.
+      _ = mine.wait(timeout: .now() + 5)
+      let (ok, gone) = lock.withLock {
+        returned += 1
+        return (answers.isEmpty ? false : answers.removeFirst(), cancelled.remove(ObjectIdentifier(mine)) != nil)
+      }
+      if gone { throw EngineError("E_CANCELLED") }
+      guard ok else { throw EngineError("E_NETWORK") }
+      lock.withLock { inRoom = channelId }
+      return
+    }
     if refusesJoin { throw EngineError("E_NETWORK") }
     if lock.withLock({ heldRoom == channelId }) {
       _ = joinReleased.wait(timeout: .now() + 5)
@@ -824,7 +858,10 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   }
   func voiceLeave() throws {
     note(.leave)
-    lock.withLock { inRoom = nil }
+    lock.withLock {
+      inRoom = nil
+      cancelled.formUnion(waiting.map(ObjectIdentifier.init))
+    }
     left.signal()
     if joinSucceedsAsALeaveComes { _ = joinAnswered.wait(timeout: .now() + 5) }
     if muteRefusedAsALeaveComes { _ = muteAsked.wait(timeout: .now() + 0.5) }

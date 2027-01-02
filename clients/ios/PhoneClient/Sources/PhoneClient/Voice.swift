@@ -573,13 +573,9 @@ extension CallKitController: PhoneCall {}
     call = current
     let now = !current.pauses.isEmpty
     guard current.joined || current.joining, !current.ending, now != was else { return }
-    // During the join at once, beside it: the engine holds the call it is starting.
-    guard current.joined else {
-      line.sendNow { try $0.voiceInterrupted(on: now) }
-      return
-    }
-    line.send { try $0.voiceInterrupted(on: now) }
-    if !now { line.send { try $0.voiceRouteChanged() } }
+    // At once, beside a join or a move under way: the engine holds the call it is starting or moving (the shared sequence cases).
+    line.sendNow { try $0.voiceInterrupted(on: now) }
+    if !now, current.joined { line.send { try $0.voiceRouteChanged() } }
   }
 
   private func joinNow() {
@@ -594,6 +590,9 @@ extension CallKitController: PhoneCall {}
       guard let self, let now = self.call, now.id == id, !now.ending else { return }
       guard done else {
         self.note(.joinFailed)
+        // The engine is asked to leave before the system hears the call ended: a join it refused may leave a call of its running.
+        self.call?.ending = true
+        _ = await self.line.sendNow { try $0.voiceLeave() }.value
         await self.finish(failed: true, report: true)
         return
       }
