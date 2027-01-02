@@ -47,12 +47,15 @@ public enum VoiceNote: Equatable, Sendable { case startRefused, joinFailed, leav
   public init(_ voice: @escaping @MainActor () -> (any VoiceCalls)?) { self.voice = voice }
 
   /// Makes `body` after every call asked for before it, then `then` with whether it went through (false without a client).
+  /// `while`: asked on the main actor just before `body` would run; false leaves out `body` and `then` both.
   @discardableResult public func send(
-    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in }
+    _ body: @escaping @Sendable (any VoiceCalls) throws -> Void, then: @escaping @MainActor (Bool) async -> Void = { _ in },
+    while live: (@MainActor @Sendable () -> Bool)? = nil
   ) -> Task<Bool, Never> {
     let (previous, voice, calls) = (last, voice, calls)
     let task = Task { @MainActor in
       _ = await previous?.value
+      if let live, !live() { return false }
       return await Self.make(body, on: voice(), calls, then)
     }
     last = task
@@ -154,8 +157,10 @@ public enum CallAction: Equatable, Sendable { case start(UUID), mute(UUID, Bool)
   func setSpeaker(_ on: Bool) throws
 }
 
-/// Why the route changed, as `AVAudioSession.routeChangeNotification` says: a headset in, a headset out, or the system's own.
-public enum RouteChange: Sendable { case newDevice, deviceGone, other }
+/// Why the route changed, as `AVAudioSession.routeChangeNotification` says: a headset in, a headset out, the system's own reset of
+/// the route (a category set, a wake from sleep), or anything else (an override, a way picked in the system's picker or Control
+/// Center, a new configuration).
+public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
 
 /// The audio session's side: its notifications, handed to the call (CallKitController), and the screen's proximity sensor at the ear.
 @MainActor public final class AudioSessionController {
@@ -182,10 +187,11 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, other }
   }
 
   /// An `AVAudioSession.routeChangeNotification`. A headset put in is the person's choice over the speaker; a headset taken out
-  /// leaves the sound where the system puts it.
+  /// leaves the sound where the system puts it. Only the system's own reset drops the speaker the person picked: a way picked
+  /// outside the sheet is theirs too, and stays.
   public func routeChanged(_ why: RouteChange = .other) {
     if why == .newDevice { speaker = false }
-    if why == .other { keepSpeaker() }
+    if why == .reset { keepSpeaker() }
     sense()
     routesChanged()
     guard live else { return }
@@ -257,6 +263,8 @@ extension CallKitController: PhoneCall {}
 
 @MainActor public final class CallKitController {
   public var note: @MainActor (VoiceNote) -> Void = { _ in }
+  /// Lets seconds pass: a test has a clock of its own.
+  public var later: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
   /// The route calls are made by from now on: told once no call lives (the app lets CallKit's provider go without it).
   public var routeTaken: @MainActor (CallRoute) -> Void = { _ in }
   /// How the next call is made (`use`).
@@ -324,11 +332,21 @@ extension CallKitController: PhoneCall {}
       call?.channelId = channelId
       guard current.joined || current.joining else { return }
       let micAllowed = current.micAllowed
-      line.send({ try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) }) { [weak self] done in
-        guard !done, let self, let now = self.call, now.id == current.id, !now.ending else { return }
-        self.note(.joinFailed)
-        self.end(report: true)
-      }
+      // A move waits behind the join and the moves before it: it is left out once its call is over or ending, so the engine is never
+      // sent into a room without the system's call. One that reached the engine all the same is left again.
+      let live: @MainActor @Sendable () -> Bool = { [weak self] in self?.call.map { $0.id == current.id && !$0.ending } ?? false }
+      line.send(
+        { try $0.voiceJoin(channelId: channelId, micAllowed: micAllowed) },
+        then: { [weak self] done in
+          guard let self else { return }
+          guard live() else {
+            if done, self.call == nil || self.call?.id == current.id { self.line.sendNow { try $0.voiceLeave() } }
+            return
+          }
+          guard !done else { return }
+          self.note(.joinFailed)
+          self.end(report: true)
+        }, while: live)
       return
     }
     guard pressed == nil else {
@@ -385,9 +403,10 @@ extension CallKitController: PhoneCall {}
     await show()
   }
 
-  /// The engine's latest on the lock screen, one request at a time. A refused one is not asked again as it was: a system that
-  /// refuses is asked once per change of the engine's.
-  private func show(refused: Bool? = nil) async {
+  /// The engine's latest on the lock screen, one request at a time. A refused mute is not asked again as it was, so a system that
+  /// refuses is not asked in a loop. A refused unmute is asked once more a while later (`retried`): a lock screen left muted while
+  /// the engine is live says less than is true.
+  private func show(refused: Bool? = nil, retried: Bool = false) async {
     guard let current = call, !current.ending, current.restoring == nil, current.showing == nil, let on = current.wanted,
       current.shownMuted != on, on != refused
     else { return }
@@ -395,9 +414,17 @@ extension CallKitController: PhoneCall {}
     do { try await system.request(.mute(current.id, on)) } catch {
       guard call?.id == current.id else { return }
       call?.showing = nil
-      await show(refused: on)
+      if !on, !retried {
+        await later(Self.retryAfter)
+        guard call?.id == current.id else { return }
+        return await show(retried: true)
+      }
+      await show(refused: on, retried: retried)
     }
   }
+
+  /// Seconds before a refused unmute is asked once more.
+  static let retryAfter = 2.0
 
   /// Leave: through CallKit, as the system's own end. Where CallKit refuses, the engine leaves and the system is told the call ended.
   public func leave() async {
@@ -493,10 +520,19 @@ extension CallKitController: PhoneCall {}
     if began { pause(.interruption, true) } else if shouldResume { resume() }
   }
 
-  private func resume() {
-    guard call?.pauses.contains(.interruption) == true else { return }
-    // Without CallKit nothing activates the session again but the app.
-    if route == .inApp { audio.activate(true) }
+  /// The interruption is over. Without CallKit nothing activates the session again but the app: where it will not, the call stays
+  /// held, and it is tried once more a while later (`retried`); the app in sight again tries anew.
+  private func resume(retried: Bool = false) {
+    guard let current = call, current.pauses.contains(.interruption) else { return }
+    if route == .inApp, !audio.activate(true) {
+      guard !retried else { return }
+      Task { [weak self] in
+        guard let self else { return }
+        await self.later(Self.retryAfter)
+        if self.call?.id == current.id { self.resume(retried: true) }
+      }
+      return
+    }
     pause(.interruption, false)
   }
 
@@ -542,7 +578,8 @@ extension CallKitController: PhoneCall {}
       // Listen-only: CallKit shows muted, as the dock does.
       if !micAllowed, self.route == .callKit {
         self.call?.restoring = true
-        try? await self.system.request(.mute(id, true))
+        // Refused, nothing waits for it: the lock screen shows the engine's from then on.
+        do { try await self.system.request(.mute(id, true)) } catch { if self.call?.id == id { self.call?.restoring = nil } }
       }
     }
   }

@@ -189,6 +189,72 @@ import Testing
     #expect(w.voice.said.filter { if case .join = $0 { true } else { false } } == [.join(channel, micAllowed: true), .join(other, micAllowed: true)])
   }
 
+  /// A move asked for during the join never outlives the call: a leave before it runs takes it away, so the engine is never left in
+  /// a room without the system's call (the re-review's C1).
+  @Test func aLeaveDuringTheJoinTakesTheMoveAway() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: other)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(other, micAllowed: true)), "\(w.voice.said)")
+    #expect(!w.calls.isLive)
+  }
+
+  @Test func aJoinThatFailsTakesTheMoveAway() async throws {
+    let w = World()
+    let other = String(repeating: "d", count: 32)
+    w.voice.refusesJoin = true
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: other)
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(other, micAllowed: true)), "\(w.voice.said)")
+    #expect(!w.calls.isLive)
+  }
+
+  @Test func aLeaveTakesEveryMoveAway() async throws {
+    let w = World()
+    let (second, third) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.calls.join(channelId: channel)
+    w.calls.didActivate()
+    await w.calls.join(channelId: second)
+    await w.calls.join(channelId: third)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(second, micAllowed: true)) && !w.voice.said.contains(.join(third, micAllowed: true)), "\(w.voice.said)")
+  }
+
+  /// The same from a joined call: two moves, then a leave.
+  @Test func aLeaveTakesTheMovesOfAJoinedCallAway() async throws {
+    let w = World()
+    let (second, third) = (String(repeating: "d", count: 32), String(repeating: "e", count: 32))
+    await w.running()
+    w.voice.joinWaitsForALeave = true
+    await w.calls.join(channelId: second)
+    await w.calls.join(channelId: third)
+    await w.calls.leave()
+    await w.settled()
+    #expect(!w.voice.said.contains(.join(third, micAllowed: true)), "\(w.voice.said)")
+    #expect(w.voice.said.last == .leave || !w.voice.said.suffix(from: (w.voice.said.lastIndex(of: .leave) ?? 0)).contains { if case .join = $0 { true } else { false } }, "no join after the leave: \(w.voice.said)")
+  }
+
+  /// A move that the engine took just as the leave came is left again: the engine ends outside every room.
+  @Test func aMoveTheEngineTookAsTheLeaveCameIsLeftAgain() async throws {
+    let w = World()
+    await w.running()
+    w.voice.joinSucceedsAsALeaveComes = true
+    let other = String(repeating: "d", count: 32)
+    await w.calls.join(channelId: other)
+    while !w.voice.said.contains(.join(other, micAllowed: true)) { await Task.yield() }
+    await w.calls.leave()
+    await w.settled()
+    let said = w.voice.said, moved = try #require(said.lastIndex(of: .join(other, micAllowed: true)))
+    #expect(said[moved...].contains(.leave) && said.last == .leave && said.filter { $0 == .leave }.count == 2, "\(said)")
+  }
+
   /// Another room pressed while the microphone is being asked for: the call goes there.
   @Test func anotherRoomWhileTheMicrophoneIsAskedGoesThere() async throws {
     let gate = Gate()
@@ -221,17 +287,28 @@ import Testing
     w.calls.didActivate()
     #expect(w.port.speakerAsked == [true], "after an activation")
     w.port.onSpeaker = false
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked == [true, true], "after the system's own change")
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked == [true, true], "on the speaker already: nothing asked")
     w.port.onSpeaker = false
     w.audio.routeChanged(.deviceGone)
     #expect(w.port.speakerAsked == [true, true], "a headset out goes where the system puts it")
     w.audio.routeChanged(.newDevice)
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     w.calls.didActivate()
     #expect(w.port.speakerAsked == [true, true], "a headset put in is chosen over the speaker")
+  }
+
+  /// A way the person picks outside the sheet (the system's picker, Control Center) comes as an override or a new configuration of
+  /// the route: the speaker is not forced back over it (the re-review's I-a).
+  @Test func aPickOutsideTheSheetIsNotUndone() async throws {
+    let w = World()
+    await w.running()
+    w.audio.chose(speaker: true)
+    w.port.onSpeaker = false
+    w.audio.routeChanged(.other)
+    #expect(w.port.speakerAsked.isEmpty, "the person's own pick stands")
   }
 
   @Test func anotherOutputChosenOrTheCallsEndForgetsTheSpeaker() async throws {
@@ -246,8 +323,29 @@ import Testing
     await w.settled()
     await w.running()
     #expect(w.port.speakerAsked.isEmpty, "a new call starts where the system puts it")
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(w.port.speakerAsked.isEmpty)
+  }
+
+  /// Without CallKit, an interruption's end whose session will not activate again keeps the call held: it is tried once more a while
+  /// later, and the app in sight again tries anew (the re-review's M-6).
+  @Test func anInAppResumeThatWillNotActivateStaysHeld() async throws {
+    let w = World(route: .inApp)
+    var waited = 0
+    w.calls.later = { _ in waited += 1 }
+    await w.running()
+    w.audio.interruption(began: true)
+    await w.settled()
+    w.port.refusesActive = true
+    let asked = w.port.activationsAsked
+    w.audio.interruption(began: false)
+    await w.settled()
+    #expect(w.voice.said.last == .interrupted(true), "still held: \(w.voice.said)")
+    #expect(w.port.activationsAsked - asked == 2 && waited == 1, "tried, and once more later")
+    w.port.refusesActive = false
+    w.calls.foreground()
+    await w.settled()
+    #expect(w.voice.said.suffix(2) == [.interrupted(false), .routeChanged], "\(w.voice.said)")
   }
 
   /// A call without CallKit: the app's own activation keeps the speaker too.
@@ -266,7 +364,7 @@ import Testing
     var told = 0
     w.audio.routesChanged = { told += 1 }
     w.audio.routeChanged(.newDevice)
-    w.audio.routeChanged(.other)
+    w.audio.routeChanged(.reset)
     #expect(told == 2)
   }
 
@@ -663,6 +761,8 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   var fulfilled = 0, connected = 0, failed = 0, ended = 0
   /// Every request refused, as CXCallController does with an error.
   var refuses = false
+  /// Only mutes refused.
+  var refusesMutes = false
   var onMuteRequest: () -> Void = {}
   /// Whether the controller took each mute, hold and end performed (fulfilled) or not (failed).
   var taken: [Bool] = []
@@ -677,6 +777,7 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
     requests.append(action)
     if case .mute = action { onMuteRequest() }
     if refuses { throw CocoaError(.featureUnsupported) }
+    if refusesMutes, case .mute = action { throw CocoaError(.featureUnsupported) }
     if holdsMutes, case .mute = action { held.append(action); return }
     perform(action)
     if case .end = action { call = nil }
@@ -716,7 +817,10 @@ final class FakeVoice: VoiceCalls, @unchecked Sendable {
   func configureForCall() throws { configured += 1 }
   /// An activation the system refuses (a carrier call holds the session).
   var refusesActive = false
+  /// Each activation asked for, taken or refused.
+  var activationsAsked = 0
   func setActive(_ on: Bool) throws {
+    if on { activationsAsked += 1 }
     if on, refusesActive { throw CocoaError(.featureUnsupported) }
     active.append(on)
   }

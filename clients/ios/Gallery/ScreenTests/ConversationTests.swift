@@ -423,7 +423,7 @@ import UIKit
     let drawn = Picture(page), best = stride(from: -6.0, through: 6, by: 0.5).compactMap { drawn.shapes(of: Picture(alone), in: itself.insetBy(dx: 0, dy: -4), movedBy: inList.minY - itself.minY + $0) }.max() ?? 0
     // The list's row stands at another fraction of a point, so some lines are smoothed otherwise: it matches at about 0.85. A row
     // upside down matches almost none (about 0.03).
-    #expect(best >= 0.6, "\(best)")
+    #expect(best >= 0.75, "\(best)")
   }
 
   @Test func theScrollBarStandsRightAndGoesTheRightWay() async throws {

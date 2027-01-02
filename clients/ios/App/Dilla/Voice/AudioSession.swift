@@ -84,6 +84,8 @@ import UIKit
 
   /// AVRoutePickerView has no call that opens it: its own button is pressed. Where there is none, it says so.
   func more() -> Bool {
+    // What the person picks there is theirs: the speaker picked before is not asked for again.
+    chose(false)
     picker?.removeFromSuperview()
     picker = nil
     guard let window = UIApplication.shared.connectedScenes.lazy.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return false }
@@ -122,6 +124,7 @@ import UIKit
         switch reason {
         case .newDeviceAvailable: .newDevice
         case .oldDeviceUnavailable: .deviceGone
+        case .categoryChange, .wakeFromSleep: .reset
         default: .other
         }
       MainActor.assumeIsolated { audio?.routeChanged(why) }

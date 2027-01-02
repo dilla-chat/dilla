@@ -48,12 +48,16 @@ import ScreenModels
   @ObservationIgnored private var leftRoom: String?
   /// The person sheet's values of this call, by person: their volume and the mute for this phone alone.
   @ObservationIgnored private var tuned: [String: (volume: Int, mutedForMe: Bool)] = [:]
-  /// The dock as the person's presses leave it, until the room shows the same: a second press before then turns the first around.
-  @ObservationIgnored private var pressed: DockState?
+  /// The dock as the person's presses leave it, until the room shows what those presses ask, or a view comes after the last press
+  /// was answered: a second press before then turns the first around, and it never stands in for what the room shows longer.
+  @ObservationIgnored private var pressed: (dock: DockState, press: Int, answered: Bool)?
+  @ObservationIgnored private var presses = 0
   /// A join was asked for and the engine has not taken it yet: the end it still says is the call before's.
   @ObservationIgnored private var joining = false
   /// The refresh that runs last: the next waits for it.
   @ObservationIgnored private var lastRefresh: Task<Void, Never>?
+  /// A refresh asked for that has not begun to read yet: those asked meanwhile are this one.
+  @ObservationIgnored private var waitingRefresh: Task<Void, Never>?
 
   @ObservationIgnored private let engine: any Engine
   @ObservationIgnored private let calls = Calls()
@@ -296,14 +300,18 @@ import ScreenModels
 
   /// Asks the client again for all that is shown.
   /// Each change starts one, and they run one after another: an older view never lands after a newer one, though a refresh
-  /// may wait on CallKit in between. Awaited, it is done when the newest asked for so far is.
+  /// may wait on CallKit in between. One asked for while another waits to begin is that one, as it reads after both were asked.
+  /// Awaited, it is done when the newest asked for so far is.
   public func refresh() async {
+    if let waitingRefresh { return await waitingRefresh.value }
     let before = lastRefresh
     let this = Task { [weak self] in
       await before?.value
+      // It reads from now on: what is asked later needs a newer view.
+      self?.waitingRefresh = nil
       await self?.refreshNow()
     }
-    lastRefresh = this
+    (lastRefresh, waitingRefresh) = (this, this)
     await this.value
   }
 
@@ -790,8 +798,11 @@ extension Session {
     let output = routes?.current ?? .speaker
     if let room, room.state.id.id == view.channelId {
       room.state = Translate.room(view, on: host, output: output, sheet: room.state.sheet)
+      // What the switches ask, compared, not the fields: the engine shows a deafened person muted.
       let shown = room.state.dock
-      if let pressed, pressed.mic == shown.mic && pressed.deafened == shown.deafened || shown.micPress == nil && shown.headsetPress == nil {
+      if let pressed, pressed.answered || pressed.dock.micPress == shown.micPress && pressed.dock.headsetPress == shown.headsetPress
+        || shown.micPress == nil && shown.headsetPress == nil
+      {
         self.pressed = nil
       }
     } else {
@@ -815,21 +826,37 @@ extension Session {
     }
   }
 
+  /// A press of the dock's, kept until the room shows it: its number.
+  private func pressing(_ dock: DockState) -> Int {
+    presses += 1
+    pressed = (dock, presses, false)
+    return presses
+  }
+
+  /// The call has taken the press: the next view the room gets is the engine's answer, and the press is not kept past it.
+  private func answered(_ press: Int) { if pressed?.press == press { pressed?.answered = true } }
+
   private func onRoom(_ page: Page<RoomState, RoomAction>, _ action: RoomAction) {
     let channelId = page.state.id.id
     switch action {
     case .back: place = belowVoice
     case .mic, .magicTap:
       // Only the person's own switch: no microphone, or a moderator's mute or deafen, is not theirs to open (DockState.micPress).
-      guard page.state.end == nil, page.state.dock.micPress != nil, var dock = pressed ?? Optional(page.state.dock), let muted = dock.micPress else { return }
+      guard page.state.end == nil, page.state.dock.micPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let muted = dock.micPress
+      else { return }
       (dock.mic, dock.deafened) = (muted ? .muted : .on, muted && dock.deafened)
-      pressed = dock
-      Task { await phoneCall?.setMuted(muted) }
+      let press = pressing(dock)
+      Task {
+        await phoneCall?.setMuted(muted)
+        answered(press)
+      }
     case .deafen:
-      guard page.state.end == nil, page.state.dock.headsetPress != nil, var dock = pressed ?? Optional(page.state.dock), let on = dock.headsetPress else { return }
+      guard page.state.end == nil, page.state.dock.headsetPress != nil, var dock = pressed?.dock ?? Optional(page.state.dock), let on = dock.headsetPress
+      else { return }
       dock.deafened = on
-      pressed = dock
+      let press = pressing(dock)
       phoneCall?.setDeafened(on)
+      answered(press)
     case .leave: leaveCall()
     case .outputs: if let routes { page.state.sheet = .outputs(routes.outputs()) }
     case .pickOutput(let id):
