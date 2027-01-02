@@ -684,9 +684,11 @@ impl PhoneClient {
             // The phone's own permission comes as `micAllowed` (the platform's `mic_off`), not from the OS here.
             let (platform, controls) =
                 Platform::new(Arc::new(|| false), false, phone_stage, QUIT_WAIT);
+            // The walks' silent host where the walk's launch environment asks for it (silent_audio.rs).
             #[cfg(feature = "testing")]
             let host = lock(&self.voice.host)
                 .clone()
+                .or_else(crate::silent_audio::from_env)
                 .unwrap_or_else(dilla_media::devices::system);
             #[cfg(not(feature = "testing"))]
             let host = dilla_media::devices::system();

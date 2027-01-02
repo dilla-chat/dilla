@@ -7,6 +7,8 @@ mod android;
 mod changes;
 mod client;
 mod engine;
+#[cfg(all(feature = "voice", feature = "testing"))]
+pub mod silent_audio;
 mod slot;
 mod views;
 #[cfg(feature = "voice")]
