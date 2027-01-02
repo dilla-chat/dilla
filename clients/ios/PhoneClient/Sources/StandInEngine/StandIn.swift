@@ -105,6 +105,12 @@ public final class StandIn: Engine, @unchecked Sendable {
     set { world.lock.withLock { world.lastDay = newValue } }
   }
 
+  /// The engine refuses the next mute, as when the connection is gone: the microphone stays as it was. For tests.
+  public var refusesMute: Bool {
+    get { world.lock.withLock { world.refusesMute } }
+    set { world.lock.withLock { world.refusesMute = newValue } }
+  }
+
   /// Every send is refused, as when the connection is gone, and nothing is kept to take back. For tests.
   public var refusesSends: Bool {
     get { world.lock.withLock { world.refusesSends } }
@@ -251,6 +257,7 @@ public final class StandIn: Engine, @unchecked Sendable {
     var unread: [String: UInt32]
     var number = 100
     var refusesSends = false
+    var refusesMute = false
     var refusesOpens = false
     var stillJoining = false
     var restore = RestoreView()
@@ -536,6 +543,7 @@ extension StandIn.Client: VoiceCalls {
   }
 
   public func voiceMute(on: Bool) throws {
+    if world.lock.withLock({ world.refusesMute ? { world.refusesMute = false; return true }() : false }) { throw EngineError("E_NETWORK") }
     try live("voiceMute") {
       guard world.voice.inCall, !world.voice.mutedByModerator || on else { return }
       world.voice.mic = on ? .muted : .on

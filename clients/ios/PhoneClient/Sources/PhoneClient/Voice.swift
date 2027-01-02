@@ -254,7 +254,8 @@ public enum RouteChange: Sendable { case newDevice, deviceGone, reset, other }
   var isLive: Bool { get }
   func join(channelId: String) async
   func setMuted(_ on: Bool) async
-  func setDeafened(_ on: Bool)
+  /// Returns once the engine has taken it, as setMuted does.
+  func setDeafened(_ on: Bool) async
   func leave() async
   func engineEnded() async
   func engineMuted(_ on: Bool) async
@@ -392,6 +393,7 @@ extension CallKitController: PhoneCall {}
 
   /// The app's mute: through CallKit, so its mute and the app's show the same. Where CallKit refuses, a mute still closes the
   /// microphone (the room's dock shows the engine's state), and an unmute does nothing.
+  /// Returns once the engine has taken what it asked (or refused it): a room read after this shows the engine's answer.
   public func setMuted(_ on: Bool) async {
     guard let call else { return }
     switch route {
@@ -402,12 +404,13 @@ extension CallKitController: PhoneCall {}
       }
     case .inApp: mute(on)
     }
+    await line.settled()
   }
 
   /// The person's deafen: CallKit has none of its own; the lock screen shows it as muted (`engineMuted`).
-  public func setDeafened(_ on: Bool) {
+  public func setDeafened(_ on: Bool) async {
     guard let current = call, !current.ending else { return }
-    line.send { try $0.voiceDeafen(on: on) }
+    _ = await line.send { try $0.voiceDeafen(on: on) }.value
   }
 
   /// What the engine says of the microphone (any but on, or deafened): CallKit is asked to show the same, and the engine is not

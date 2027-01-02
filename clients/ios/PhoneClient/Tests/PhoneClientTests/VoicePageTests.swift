@@ -208,7 +208,7 @@ extension CallTests {
   @Test func deafenReachesTheEngine() async throws {
     let w = World()
     await w.running()
-    w.calls.setDeafened(true)
+    await w.calls.setDeafened(true)
     await w.settled()
     #expect(w.voice.said.last == .deafen(true))
   }
@@ -344,6 +344,22 @@ extension SessionTests {
     #expect(session.room?.state.dock.mic == .muted, "still drawn over the engine's view")
     gate.open()
     try await until("the engine's mute") { v.engine.dock?.mic == .muted && session.room?.state.dock.mic == .muted }
+  }
+
+  /// A mute the engine refused: the room goes back to the open microphone once the engine has answered, and the next Mute mutes,
+  /// all through the app's own refresh (the Android re-review's finding, checked here).
+  @Test func aMuteTheEngineRefusedIsMutedByTheNextPress() async throws {
+    let v = try await inLounge()
+    let session = v.session
+    v.engine.refusesMute = true
+    session.room?.send(.mic)
+    try await until("refused: the room shows the open microphone") {
+      v.system.requests.contains { if case .mute(_, true) = $0 { true } else { false } } && session.room?.state.dock.mic == .on
+        && v.engine.dock?.mic == .on
+    }
+    session.room?.send(.mic)
+    try await until("the next Mute mutes") { v.engine.dock?.mic == .muted }
+    #expect(session.room?.state.dock.micPress == false)
   }
 
   /// Two presses before the room shows the first: the second turns the first around, and the call ends where it began.
