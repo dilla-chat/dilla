@@ -21,7 +21,7 @@ App sounds volume
 @ada
 Ada
 You / Voice & audio
-Dilla 0.2.0-alpha.54
+Dilla 0.2.0-alpha.55
 Status message
 What are you up to?
 Bio
