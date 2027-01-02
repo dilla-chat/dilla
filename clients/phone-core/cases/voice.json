@@ -121,7 +121,10 @@
       "join: the person presses Join on that room. leave: Leave. hold: the system holds (true) or releases (false) the call, as for a carrier call.",
       "told: by now the engine has been told (hold: voiceInterrupted(true); release: voiceInterrupted(false)), while whatever is under way still is.",
       "at the end. joins: the rooms the engine was asked to join, in order, and no others. left: the last thing asked of the call is a leave. live: the system's call goes on. held and micOpen: the engine's hold and its microphone.",
-      "Where a join or move failed and nobody pressed Leave, and the call ends: the engine is asked to leave before the system is told that its call ended."
+      "Where a join or move failed and nobody pressed Leave, and the call ends: the engine is asked to leave before the system is told that its call ended.",
+      "join with leave: Leave lands on that join's way to the engine. beforeAsked: while the telling before it is under way, before the engine is asked to join. asAsked: as the engine is asked, before it has taken the join up (it then goes through).",
+      "press: the dock's microphone or headset button, from the dock as it is drawn for the room the engine has then. slow: the call it sends does not return (a system's round trip) until returns; until then no press counts as answered.",
+      "at the end, where a case says it. joinsAtMost: the engine was asked to join these rooms or a first part of them. inRoom: whether the engine is in a room. sent: the press calls in the order the engine got them. deafened: the engine's deafen."
     ],
     "cases": [
       { "name": "a room pressed during a join, then leave: it is never joined", "events": [{ "join": "a" }, { "join": "b" }, { "leave": true }, { "answers": "ok" }], "end": { "joins": ["a"], "left": true, "live": false, "held": false, "micOpen": false } },
@@ -133,7 +136,12 @@
       { "name": "a move while held stays held", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "told": "hold" }, { "join": "b" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
       { "name": "a hold during the first join is told at once", "events": [{ "join": "a" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": true, "micOpen": false } },
       { "name": "a hold during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "join": "b" }, { "hold": true }, { "told": "hold" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": true, "micOpen": false } },
-      { "name": "a release during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "join": "b" }, { "hold": false }, { "told": "release" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": false, "micOpen": true } }
+      { "name": "a release during a move is told at once", "events": [{ "join": "a" }, { "answers": "ok" }, { "hold": true }, { "join": "b" }, { "hold": false }, { "told": "release" }, { "answers": "ok" }], "end": { "joins": ["a", "b"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "pressed away and back during a join: the room is joined once", "events": [{ "join": "a" }, { "join": "b" }, { "join": "a" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": false, "micOpen": true } },
+      { "name": "pressed away and back while held: the room is joined once", "events": [{ "join": "a" }, { "hold": true }, { "told": "hold" }, { "join": "b" }, { "join": "a" }, { "answers": "ok" }], "end": { "joins": ["a"], "left": false, "live": true, "held": true, "micOpen": false } },
+      { "name": "leave before the engine is asked to join", "events": [{ "join": "a", "leave": "beforeAsked" }], "end": { "joinsAtMost": ["a"], "left": true, "live": false, "inRoom": false, "held": false, "micOpen": false } },
+      { "name": "leave as the engine is asked to join: the join is left at once", "events": [{ "join": "a", "leave": "asAsked" }, { "answers": "ok" }], "end": { "joinsAtMost": ["a"], "left": true, "live": false, "inRoom": false, "held": false, "micOpen": false } },
+      { "name": "a press while the one before it is under way: sent in order, deafened in the end", "events": [{ "join": "a" }, { "answers": "ok" }, { "press": "headset" }, { "press": "microphone", "slow": true }, { "press": "headset" }, { "returns": true }], "end": { "joins": ["a"], "left": false, "live": true, "held": false, "micOpen": false, "deafened": true, "sent": [{ "deafen": true }, { "mute": false }, { "deafen": true }] } }
     ]
   }
 }

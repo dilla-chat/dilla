@@ -48,6 +48,8 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         val routeQueued = AtomicBoolean(false)
         var joining = false
         var joined = false
+        /** The channel the engine's call is in, as its last join left it: read and written on the engine's threads. */
+        @Volatile var engineRoom: String? = null
         /** A leave was asked for: nothing the join answers after it counts. */
         var ending = false
         val pauses = mutableSetOf<Pause>()
@@ -167,9 +169,10 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
         current.engineHeld = current.pauses.isNotEmpty()
         line.send({
             // A hold ends with the engine's call it was told in: a held call leaves first, so that the hold told now is the next one's.
-            if (current.wants(channelId) && current.holdNow.get()) {
+            if (current.wants(channelId) && current.engineRoom != channelId && current.holdNow.get()) {
                 // E_LEAVE_UNACKNOWLEDGED: the media ended all the same, and the move goes on.
                 runCatching { it.voiceLeave() }
+                current.engineRoom = null
                 synchronized(current.tellLock) { it.voiceInterrupted(current.holdNow.get()) }
             }
             joinEngine(it, current, channelId, micAllowed)
@@ -186,9 +189,12 @@ class CallController(private val system: CallSystem, private val line: VoiceLine
      * call it made is left again.
      */
     private fun joinEngine(voice: VoiceCalls, current: Call, channelId: String, micAllowed: Boolean) {
-        if (!current.wants(channelId)) return
+        // Pressed away and back while a join was under way: the engine is in this room already, and a second join of it would be refused.
+        if (!current.wants(channelId) || current.engineRoom == channelId) return
+        current.engineRoom = null
         try {
             voice.voiceJoin(channelId, micAllowed)
+            current.engineRoom = channelId
         } catch (refused: Exception) {
             // Any way it fails, the engine's panic too (a RuntimeException). A refusal can leave an earlier room's call running, its microphone allowed, and the system's call is about to end:
             // it is left here, before anything else is asked. A call already left needs no second leave.

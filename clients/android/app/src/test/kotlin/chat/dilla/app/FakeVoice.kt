@@ -57,6 +57,8 @@ class FakeVoice : VoiceCalls {
         beforeJoin?.invoke()
         cancelled = false
         inCall = true
+        selfMuted = false
+        selfDeafened = false
         joining = true
         try { joinGate.await(10, TimeUnit.SECONDS); gate?.tryAcquire(10, TimeUnit.SECONDS) } finally { joining = false; answers += 1 }
         if (cancelled) throw EngineException("E_CANCELLED")
@@ -82,15 +84,35 @@ class FakeVoice : VoiceCalls {
     /** Runs on the engine's thread once a leave is done, before it answers. */
     @Volatile var afterLeave: (() -> Unit)? = null
 
+    /** The person's own mute and deafen, as the engine keeps them: an unmute undeafens. */
+    @Volatile var selfMuted = false
+        private set
+    @Volatile var selfDeafened = false
+        private set
+    /** Where set, the next mute or deafen takes this long to get there. */
+    @Volatile var slow: java.util.concurrent.Semaphore? = null
+    private fun roundTrip() { slow?.let { slow = null; it.tryAcquire(10, TimeUnit.SECONDS) } }
+
     override fun voiceMute(on: Boolean) {
+        roundTrip()
         asked += "mute $on"
         muteFails?.let { throw EngineException(it) }
+        selfMuted = on
+        if (!on) selfDeafened = false
         if (inCall) view = view?.copy(mic = if (on) MicView.Muted else MicView.On)
         microphoneOpen = inCall && !on
     }
 
-    override fun voiceDeafen(on: Boolean) { asked += "deafen $on" }
+    override fun voiceDeafen(on: Boolean) {
+        roundTrip()
+        asked += "deafen $on"
+        selfDeafened = on
+        microphoneOpen = inCall && !on && !selfMuted
+    }
+    /** Runs as the engine is told of a hold or its end, before the telling answers. */
+    @Volatile var beforeInterrupted: (() -> Unit)? = null
     override fun voiceInterrupted(on: Boolean) {
+        beforeInterrupted?.let { beforeInterrupted = null; it() }
         asked += "interrupted $on"
         engineHeld = on
         if (on && joining) heldDuringJoin = true
