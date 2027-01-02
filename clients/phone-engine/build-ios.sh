@@ -49,8 +49,10 @@ webrtc_root=${PHONE_ENGINE_LIBWEBRTC:-$CARGO_TARGET_DIR/libwebrtc}
 # The reviewed libwebrtc of a target, with voice; without it, one that names nothing, which webrtc-sys never reads (no voice,
 # no webrtc-sys in the build).
 webrtc_of() {
-  case ",$wanted," in *,voice,*) ;; *) echo /nonexistent-no-voice; return 0 ;; esac
-  local name
+  local tree name
+  tree=$(cargo tree --manifest-path "$here/Cargo.toml" --locked -p phone-engine -e normal --features "$wanted" --target "$1" \
+    --prefix none -f '{p}') || return 1
+  grep -q '^webrtc-sys ' <<<"$tree" || { echo /nonexistent-no-voice; return 0; }
   case "$1" in
     aarch64-apple-ios) name=ios-device-arm64-release ;;
     aarch64-apple-ios-sim) name=ios-simulator-arm64-release ;;

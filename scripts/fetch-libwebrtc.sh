@@ -13,6 +13,9 @@
 #
 # Usage: fetch-libwebrtc.sh <target-triple> <out-dir> [--archive FILE]
 # Prints LK_CUSTOM_WEBRTC=<dir> on success (append it to $GITHUB_ENV). Exit 1 on a mismatch or bad usage.
+#
+# fetch-libwebrtc.sh --pin <target-triple> prints `archive <sha256> <tag>`, what a target's archive is held to, and fetches
+# nothing: scripts/lib/pinned-libwebrtc.sh keeps an unpacked folder only while this stays the same.
 set -euo pipefail
 # shellcheck source=scripts/lib/sha256.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/sha256.sh"
@@ -20,10 +23,15 @@ set -euo pipefail
 WEBRTC_SYS_BUILD_VERSION=0.3.21
 WEBRTC_TAG=webrtc-a545de4
 
-usage() { echo 'usage: fetch-libwebrtc.sh <target-triple> <out-dir> [--archive FILE]' >&2; exit 1; }
-[ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --archive ]; } || usage
-target=$1
-out=$2
+usage() { echo 'usage: fetch-libwebrtc.sh <target-triple> <out-dir> [--archive FILE] | --pin <target-triple>' >&2; exit 1; }
+pin_only=''
+if [ "${1:-}" = --pin ]; then
+  [ "$#" -eq 2 ] || usage
+  pin_only=1 target=$2 out=''
+else
+  [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --archive ]; } || usage
+  target=$1 out=$2
+fi
 case "$target" in
   x86_64-unknown-linux-gnu)
     triple=linux-x64-release
@@ -55,6 +63,7 @@ case "$target" in
     ;;
   *) echo "fetch-libwebrtc: no pinned libwebrtc for target $target" >&2; exit 1 ;;
 esac
+[ -z "$pin_only" ] || { echo "archive $sha256 $WEBRTC_TAG"; exit 0; }
 archive_name=webrtc-$triple.zip
 url=https://github.com/livekit/rust-sdks/releases/download/$WEBRTC_TAG/$archive_name
 

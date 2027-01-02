@@ -40,6 +40,17 @@ test('a changed archive is refused before it is unpacked', () => {
   }
 });
 
+test('--pin names the digest and tag a target is held to, and fetches nothing', () => {
+  for (const [target, triple] of Object.entries(TARGETS)) {
+    const pin = new RegExp(`^    triple=${triple}\n    sha256=([0-9a-f]{64})$`, 'm').exec(source)[1];
+    const result = run('--pin', target);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `archive ${pin} webrtc-a545de4\n`, target);
+  }
+  assert.equal(run('--pin', 'riscv64gc-unknown-linux-gnu').status, 1);
+  assert.equal(run('--pin').status, 1);
+});
+
 test('bad usage is refused', () => {
   assert.equal(run().status, 1);
   assert.equal(run('x86_64-unknown-linux-gnu', dir, '--other', 'x').status, 1);
