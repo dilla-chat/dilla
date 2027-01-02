@@ -50,7 +50,7 @@ Search this channel
 Ctrl
 F
 Diagnostics
-Dilla 0.2.0-alpha.54
+Dilla 0.2.0-alpha.55
 Open settings
 Ctrl
 ,
