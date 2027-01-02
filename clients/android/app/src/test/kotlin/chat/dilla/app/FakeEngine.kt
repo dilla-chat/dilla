@@ -1,6 +1,9 @@
 package chat.dilla.app
 
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** A record the session's threads write while a test reads it: every read that iterates sees a snapshot. */
+private fun recorded(): MutableList<String> = CopyOnWriteArrayList()
 
 /** An engine of invented answers, which keeps what it was asked so that a test can see it. */
 class FakeEngine : Engine, EngineLibrary {
@@ -9,7 +12,7 @@ class FakeEngine : Engine, EngineLibrary {
     var signInFails: String? = null
     var startFails: String? = null
     val client = FakeClient()
-    val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val calls: MutableList<String> = recorded()
 
     override fun setRoots(roots: List<ByteArray>) { calls += "roots ${roots.size}" }
     override fun canonicalAddress(text: String, allowLoopback: Boolean) = text
@@ -39,7 +42,7 @@ class FakeFlow : SignInFlow {
     var loginAnswer: () -> Owed = { Owed.Code }
     var codeAnswer: () -> Unit = {}
     var addAnswer: () -> Enrolled = { Enrolled.Ready }
-    val got: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val got: MutableList<String> = recorded()
     override fun instanceId() = "0123456789abcdef0123456789abcdef"
     override fun address() = "https://chat.example.org/"
     override fun login(username: String, password: String): Owed { got += "login $username $password"; return loginAnswer() }
@@ -73,8 +76,8 @@ class FakeClient : PhoneClient {
     var sendFails: String? = null
     var takenBack: String? = null
     var earlierFails: String? = null
-    val sent: MutableList<String> = Collections.synchronizedList(mutableListOf())
-    val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val sent: MutableList<String> = recorded()
+    val calls: MutableList<String> = recorded()
 
     private fun alive() { if (stopped) throw EngineException("E_STOPPED") }
     /** The next wait answers that something changed. */
