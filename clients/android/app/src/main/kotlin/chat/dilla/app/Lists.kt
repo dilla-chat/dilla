@@ -129,7 +129,7 @@ class HomeModel(session: Session, nav: Navigator, scope: CoroutineScope, io: Cor
         // A finished restore goes after a while: the page reads again then, once.
         expiry?.cancel()
         expiry = history.endsIn?.let { left -> scope.launch { delay(left); read() } }
-        val bar = room?.let(::callBarOf)
+        val bar = room?.let { calling?.bar(it) }
         val lost = calling?.desk?.lost?.takeIf { bar == null }
         now.value = homeState(host, status, home, server, folded).copy(
             restored = history.progress, hasGaps = history.hasGaps, noArchive = history.noArchive, callBar = bar,
@@ -218,7 +218,7 @@ class DmsModel(
     }
     override fun fetch(status: StatusView) =
         dmsState(hostOf(session.host), session.client().dms(texts.utcOffsetMinutes), session.client().home(), texts) to calling?.read(session.voices())
-    override fun publish(seen: Pair<DmsState, RoomSeen?>) { now.value = seen.first.copy(callBar = seen.second?.let { calling?.seen(it) }?.let(::callBarOf)) }
+    override fun publish(seen: Pair<DmsState, RoomSeen?>) { now.value = seen.first.copy(callBar = seen.second?.let { calling?.seen(it) }?.let { calling?.bar(it) }) }
     override fun send(action: DmsAction) {
         when (action) {
             is DmsAction.Open -> nav.go(Page.Conversation(action.id.id))
@@ -298,7 +298,7 @@ class ConversationModel(
         Triple(hostOf(session.host), session.client().conversation(id, texts.utcOffsetMinutes), calling?.read(session.voices()))
     override fun publish(seen: Triple<Host, ConversationView?, RoomSeen?>) {
         last = seen.first to seen.second
-        bar = seen.third?.let { calling?.seen(it) }?.let(::callBarOf)
+        bar = seen.third?.let { calling?.seen(it) }?.let { calling?.bar(it) }
         show()
     }
     /** Since when the page has been joining with nothing to show: after Motion.slowConnectionAfter it says it takes longer. */

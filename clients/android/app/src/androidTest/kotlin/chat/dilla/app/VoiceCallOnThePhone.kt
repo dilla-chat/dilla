@@ -362,9 +362,7 @@ class VoiceCallOnThePhone {
     /** A phone call of the carrier's, not this app's, is active. */
     private fun phoneCallActive() = shell("dumpsys telecom").lineSequence().any { it.trimStart().startsWith("[Call id=") && "state=ACTIVE," in it && "self_mng" !in it }
 
-    private fun telecomHasACall(state: String? = "ACTIVE") = shell("dumpsys telecom").lineSequence().any {
-        it.trimStart().startsWith("[Call id=") && (state == null || "state=$state," in it) && "tpac=ComponentInfo{${context.packageName}/" in it && "self_mng" in it
-    }
+    private fun telecomHasACall(state: String? = "ACTIVE") = telecomHolds(shell("dumpsys telecom"), context.packageName, state)
 
     private fun <T> onMain(body: suspend () -> T): T = runBlocking { withContext(Dispatchers.Main) { body() } }
 

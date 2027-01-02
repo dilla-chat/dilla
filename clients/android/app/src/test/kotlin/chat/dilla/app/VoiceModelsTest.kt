@@ -220,6 +220,19 @@ class VoiceModelsTest {
         assertEquals("the bar", List(4) { "mute true" }, call.asked)
     }
 
+    @Test fun aPressIsDrawnAtOnceOnTheDockAndTheBar() = runTest {
+        live()
+        val model = roomPage()
+        model.send(RoomAction.Dock(DockAction.Deafen))
+        assertEquals(Mic.Muted to true, model.state.value.dock.let { it.mic to it.deafened })
+        val home = home()
+        assertEquals(CallBarState.Muted, home.state.value.callBar!!.state)
+        home.send(HomeAction.OnCall(CallBarAction.Mute))
+        assertEquals("the bar drew Unmute, and it asks that", "mute false", call.asked.last())
+        runCurrent()
+        assertEquals(CallBarState.Connected, home.state.value.callBar!!.state)
+    }
+
     @Test fun aMicrophoneThatIsNotThePersonsIsLockedOnTheBarToo() = runTest {
         live(room(mic = MicView.MutedByModerator))
         assertTrue(home().state.value.callBar!!.micLocked)

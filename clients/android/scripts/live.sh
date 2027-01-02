@@ -7,7 +7,9 @@
 #      message to the peer, the peer's answer arriving on the open page, the DM. Meanwhile it has the peer write in both once the phone is
 #      added (a device added later holds nothing from before it), and answer once the phone's message is there;
 #   4. ends the app and runs Walk#afterARestartHomeComesWithoutASignIn: Home without a sign-in, the message still there;
-#   5. checks that the peer still has the phone's message, then stops the host and the app and takes away the file and the port.
+#   5. ends the app and runs Walk#aVoiceCallFromHomeAndBack: Home's voice channel with the peer in it, its door, Join, the peer heard to speak,
+#      mute and unmute on the dock and from the call's notification, the call bar, Leave; the notification and Telecom's call are gone after;
+#   6. checks that the peer still has the phone's message, then stops the host and the app and takes away the file and the port.
 # The account is a throwaway one; its secrets are printed nowhere, and the file on the emulator is the shell's alone, gone at the end.
 # LIVE_RELEASE=1 walks the release as R8 shrinks it instead (releaseTest, -PdillaReleaseTest; chat.dilla.app.ReleaseWalk: the
 # same steps through the app's engine adapter, as a release's screens take no loopback address). PHONE_ENGINE_OUT must then
@@ -161,6 +163,12 @@ for pass in $(seq "$passes"); do
   # 4.
   timeout 20 "${adb[@]}" shell am force-stop "$app" >/dev/null
   walk afterARestartHomeComesWithoutASignIn
+
+  # A voice call with the peer, who is in the host's voice channel (WALK.md): the debug app alone (ReleaseWalk goes through the adapter).
+  if [ "$suite" = Walk ]; then
+    timeout 20 "${adb[@]}" shell am force-stop "$app" >/dev/null
+    walk aVoiceCallFromHomeAndBack
+  fi
 
   # 5.
   control /received | node -e 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () =>
